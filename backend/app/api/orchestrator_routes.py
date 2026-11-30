@@ -18,10 +18,13 @@ from ..engines.orchestrator import (
     get_orchestrator_agents,
     get_orchestrator_agent,
     update_orchestrator_agent_status,
+    register_orchestrator_agent,
+    get_orchestrator_fleet_health,
     generate_task_plan,
     create_orchestrator_task,
     get_orchestrator_task,
     execute_orchestrator_task,
+    pause_orchestrator_task,
     cancel_orchestrator_task
 )
 
@@ -84,6 +87,17 @@ class CancelTaskRequest(BaseModel):
     reason: Optional[str] = Field("Cancelled by operator", description="Operator reason for task cancellation")
 
 
+class RegisterAgentRequest(BaseModel):
+    agent_id: str = Field(..., min_length=3, description="Controlled agent ID matching ^agent-[a-z0-9-]+$")
+    name: str = Field(..., min_length=2)
+    role: str = Field(..., min_length=2)
+    capabilities: List[str] = Field(default_factory=list)
+    permissions: Optional[Dict[str, Any]] = None
+    version: str = Field("1.0.0")
+    description: str = Field("")
+    execution_limits: Optional[Dict[str, Any]] = None
+
+
 # =============================================================================
 # 1. AGENT REGISTRY ENDPOINTS
 # =============================================================================
@@ -96,6 +110,40 @@ def list_orchestrator_agents_endpoint(
     with connect() as db:
         agents = get_orchestrator_agents(db=db)
         return agents
+
+
+@router.get("/agents/health")
+def get_orchestrator_fleet_health_endpoint(
+    user: Dict[str, Any] = Depends(require_orchestrator_operator)
+):
+    """Returns fleet-wide agent availability and health summary."""
+    with connect() as db:
+        return get_orchestrator_fleet_health(db=db)
+
+
+@router.post("/agents/register", status_code=status.HTTP_201_CREATED)
+def register_orchestrator_agent_endpoint(
+    body: RegisterAgentRequest,
+    user: Dict[str, Any] = Depends(require_orchestrator_operator)
+):
+    """Controlled interface for registering or updating a specialized agent."""
+    try:
+        with connect() as db:
+            agent = register_orchestrator_agent(
+                agent_id=body.agent_id,
+                name=body.name,
+                role=body.role,
+                capabilities=body.capabilities,
+                permissions=body.permissions,
+                version=body.version,
+                description=body.description,
+                execution_limits=body.execution_limits,
+                actor=user.get("username", "operator"),
+                db=db,
+            )
+            return {"message": f"Agent '{body.agent_id}' registered.", "agent": agent}
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
 
 @router.get("/agents/{agent_id}")
@@ -245,6 +293,49 @@ def execute_orchestrator_task_endpoint(
         return {
             "message": f"Task '{task_id}' execution processed. Status: {task['status']}",
             "task": task
+        }
+
+
+@router.get("/tasks/{task_id}/results")
+def get_orchestrator_task_results_endpoint(
+    task_id: str,
+    user: Dict[str, Any] = Depends(require_orchestrator_operator)
+):
+    """Retrieves aggregated results, evidence sources, and per-step outputs for a task."""
+    with connect() as db:
+        task = get_orchestrator_task(task_id, db=db)
+        if not task:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Task '{task_id}' not found.")
+        return {
+            "task_id": task_id,
+            "status": task["status"],
+            "lifecycle_state": task.get("lifecycle_state", task["status"]),
+            "aggregated_result": task.get("aggregated_result", {}),
+            "results": task.get("results", {}),
+            "steps": task.get("steps", []),
+        }
+
+
+@router.post("/tasks/{task_id}/pause")
+def pause_orchestrator_task_endpoint(
+    task_id: str,
+    body: Optional[CancelTaskRequest] = None,
+    user: Dict[str, Any] = Depends(require_orchestrator_operator)
+):
+    """Pauses an active or pending task so it can be resumed later."""
+    with connect() as db:
+        task = pause_orchestrator_task(
+            task_id,
+            reason=body.reason if body else "Paused by operator",
+            db=db,
+        )
+        if not task:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Task '{task_id}' not found.")
+        return {
+            "message": f"Task '{task_id}' paused.",
+            "task": task,
+            "status": task["status"],
+            "task_id": task_id,
         }
 
 

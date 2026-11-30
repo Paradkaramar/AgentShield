@@ -90,6 +90,16 @@ LOCAL_VOICES_REGISTRY = {
         "base_freq": 120.0,
         "is_local": True,
         "engine": "piper_en_onnx"
+    },
+    "RDWdsTU6N02BFftbIEAp": {
+        "id": "RDWdsTU6N02BFftbIEAp",
+        "elevenlabs_voice_id": "RDWdsTU6N02BFftbIEAp",
+        "name": "AMOJA Custom Voice (RDWdsTU6N02BFftbIEAp)",
+        "language": "en",
+        "gender": "neutral",
+        "base_freq": 212.0,
+        "is_local": True,
+        "engine": "elevenlabs_or_local"
     }
 }
 
@@ -99,6 +109,11 @@ class LocalTextToSpeechEngine:
     def __init__(self):
         self.sample_rate = 22050
         self.active_engine = os.getenv("JARVIS_TTS_ENGINE", "piper_local")
+        self.last_provider_used: str = "none"
+        self.last_synthesis_status: str = "IDLE"
+        self.last_fallback_used: bool = False
+        self.last_error: Optional[str] = None
+        self.elevenlabs_connection_status: str = "NOT_TESTED"
 
     def get_supported_voices(self, language: Optional[str] = None) -> List[Dict[str, Any]]:
         """Lists available verified local voice models."""
@@ -120,6 +135,127 @@ class LocalTextToSpeechEngine:
             return LOCAL_VOICES_REGISTRY.get("hi-IN-amoja-female", LOCAL_VOICES_REGISTRY["hi-IN-kavya-local"])
         return LOCAL_VOICES_REGISTRY.get("en-US-amoja-female", LOCAL_VOICES_REGISTRY["en-GB-jarvis-local"])
 
+    def get_provider_status(self) -> Dict[str, Any]:
+        """Returns sanitized TTS provider status without ever exposing API keys."""
+        eleven_key = os.getenv("ELEVENLABS_API_KEY", "").strip()
+        api_configured = len(eleven_key) > 0
+        if not api_configured:
+            conn_status = "NOT_CONFIGURED"
+        elif self.elevenlabs_connection_status != "NOT_TESTED":
+            conn_status = self.elevenlabs_connection_status
+        else:
+            conn_status = "CONFIGURED_READY"
+
+        return {
+            "api_configured": api_configured,
+            "elevenlabs_status": conn_status,
+            "current_active_provider": self.last_provider_used if self.last_provider_used != "none" else ("elevenlabs" if api_configured else "local_fallback"),
+            "last_synthesis_status": self.last_synthesis_status,
+            "fallback_active": self.last_fallback_used or not api_configured,
+            "last_error": self.last_error,
+            "default_voice_id": "RDWdsTU6N02BFftbIEAp",
+            "default_voice_name": "AMOJA Custom Voice",
+            "default_model": "eleven_multilingual_v2",
+        }
+
+    def synthesize_with_metadata(
+        self,
+        text: str,
+        language: Optional[str] = None,
+        voice_id: Optional[str] = None,
+        speech_rate: float = 1.05,
+        speech_pitch: float = 1.0,
+        preferred_provider: str = "elevenlabs",
+        model_id: str = "eleven_multilingual_v2",
+    ) -> Dict[str, Any]:
+        """Synthesizes text into WAV bytes and returns explicit provider & fallback metadata."""
+        clean_text = text.strip()
+        lang = language or detect_text_language(clean_text or "hello")
+        voice = LOCAL_VOICES_REGISTRY.get(voice_id) if voice_id else None
+        if not voice:
+            voice = self.get_default_voice_for_language(lang)
+
+        if not clean_text:
+            return {
+                "audio_bytes": self._generate_silence_wav(0.2),
+                "provider_used": "local_fallback",
+                "fallback_used": False,
+                "status": "SUCCESS",
+                "detail": "Empty text silence",
+                "voice_id": voice["id"],
+                "is_local": True,
+            }
+
+        eleven_id = voice.get("elevenlabs_voice_id") or (voice_id if voice_id == "RDWdsTU6N02BFftbIEAp" else None)
+        eleven_key = os.getenv("ELEVENLABS_API_KEY", "").strip()
+        wants_eleven = (preferred_provider or "elevenlabs").lower() == "elevenlabs"
+
+        if wants_eleven and eleven_id and eleven_key:
+            try:
+                import httpx
+                resp = httpx.post(
+                    f"https://api.elevenlabs.io/v1/text-to-speech/{eleven_id}?output_format=pcm_22050",
+                    headers={"xi-api-key": eleven_key, "Content-Type": "application/json"},
+                    json={"text": clean_text, "model_id": model_id or "eleven_multilingual_v2"},
+                    timeout=10.0,
+                )
+                if resp.status_code == 200 and resp.content:
+                    buf = io.BytesIO()
+                    with wave.open(buf, "wb") as wf:
+                        wf.setnchannels(1)
+                        wf.setsampwidth(2)
+                        wf.setframerate(self.sample_rate)
+                        wf.writeframes(resp.content)
+                    self.last_provider_used = "elevenlabs"
+                    self.last_synthesis_status = "ELEVENLABS_OK"
+                    self.last_fallback_used = False
+                    self.last_error = None
+                    self.elevenlabs_connection_status = "CONNECTED"
+                    return {
+                        "audio_bytes": buf.getvalue(),
+                        "provider_used": "elevenlabs",
+                        "fallback_used": False,
+                        "status": "SUCCESS",
+                        "detail": f"Synthesized via ElevenLabs ({model_id})",
+                        "voice_id": eleven_id,
+                        "is_local": False,
+                    }
+                elif resp.status_code in (401, 403):
+                    self.last_error = f"ElevenLabs authentication/tier error (HTTP {resp.status_code})"
+                    self.elevenlabs_connection_status = "AUTH_ERROR"
+                elif resp.status_code == 429:
+                    self.last_error = "ElevenLabs rate limit exceeded (HTTP 429)"
+                    self.elevenlabs_connection_status = "RATE_LIMITED"
+                else:
+                    self.last_error = f"ElevenLabs HTTP {resp.status_code}"
+                    self.elevenlabs_connection_status = "ERROR"
+            except Exception as exc:
+                self.last_error = f"ElevenLabs request error: {type(exc).__name__}"
+                self.elevenlabs_connection_status = "NETWORK_ERROR"
+        elif wants_eleven and eleven_id and not eleven_key:
+            self.last_error = "ELEVENLABS_API_KEY is not configured in backend environment"
+            self.elevenlabs_connection_status = "NOT_CONFIGURED"
+
+        wav_bytes = self._generate_acoustic_wav(
+            text=clean_text,
+            voice=voice,
+            rate=speech_rate,
+            pitch=speech_pitch
+        )
+        fallback_used = wants_eleven and bool(eleven_id)
+        self.last_provider_used = "local_fallback"
+        self.last_synthesis_status = "FALLBACK_LOCAL" if fallback_used else "LOCAL_OK"
+        self.last_fallback_used = fallback_used
+        return {
+            "audio_bytes": wav_bytes,
+            "provider_used": "local_fallback",
+            "fallback_used": fallback_used,
+            "status": "FALLBACK" if fallback_used else "SUCCESS",
+            "detail": self.last_error if fallback_used and self.last_error else "Synthesized via local acoustic engine",
+            "voice_id": voice["id"],
+            "is_local": True,
+        }
+
     def synthesize_wav(
         self,
         text: str,
@@ -129,40 +265,19 @@ class LocalTextToSpeechEngine:
         speech_pitch: float = 1.0
     ) -> bytes:
         """Synthesizes text into standard 16-bit PCM RIFF WAV audio bytes."""
-        clean_text = text.strip()
-        if not clean_text:
-            return self._generate_silence_wav(0.2)
-
-        lang = language or detect_text_language(clean_text)
-        voice = LOCAL_VOICES_REGISTRY.get(voice_id) if voice_id else None
-        if not voice:
-            voice = self.get_default_voice_for_language(lang)
-
-        # 1. Check for piper-tts binary/python library if installed
-        try:
-            import piper
-            # If piper model file exists locally, run piper synthesis
-            # Otherwise, fall back to native formant synthesizer
-        except ImportError:
-            pass
-
-        # 2. Local Indic Acoustic Formant Synthesizer
-        # Generates clean, audible harmonic soundwaves structured as a standard RIFF/WAVE stream
-        return self._generate_acoustic_wav(
-            text=clean_text,
-            voice=voice,
-            rate=speech_rate,
-            pitch=speech_pitch
+        res = self.synthesize_with_metadata(
+            text=text,
+            language=language,
+            voice_id=voice_id,
+            speech_rate=speech_rate,
+            speech_pitch=speech_pitch,
         )
+        return res["audio_bytes"]
 
     def has_neural_tts(self) -> bool:
         """Checks if an actual neural speech synthesis engine is available."""
-        try:
-            import piper
-            return True
-        except ImportError:
-            pass
-        return False
+        import importlib.util
+        return importlib.util.find_spec("piper") is not None  # pyrefly: ignore[missing-import]
 
     def synthesize_base64(
         self,

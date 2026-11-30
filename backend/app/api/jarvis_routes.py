@@ -236,44 +236,184 @@ async def transcribe_audio_endpoint(
         is_local=res["is_local"]
     )
 
+@router.get("/voice/status")
+def get_voice_provider_status(current_user: Dict[str, Any] = Depends(get_current_user)):
+    """Returns live ElevenLabs / Local TTS provider status without exposing API keys."""
+    user_id = current_user.get("username", "admin")
+    prefs = get_user_preferences(user_id)
+    status_info = local_tts_engine.get_provider_status()
+    return {
+        **status_info,
+        "preferences": {
+            "tts_provider": getattr(prefs, "tts_provider", "elevenlabs"),
+            "tts_voice_id": getattr(prefs, "tts_voice_id", "RDWdsTU6N02BFftbIEAp"),
+            "tts_model": getattr(prefs, "tts_model", "eleven_multilingual_v2"),
+            "speech_rate": getattr(prefs, "speech_rate", 1.05),
+            "voice_volume": getattr(prefs, "voice_volume", 0.85),
+            "voice_enabled": getattr(prefs, "voice_enabled", True),
+            "auto_speak_responses": getattr(prefs, "auto_speak_responses", True),
+        },
+    }
+
 @router.post("/voice/synthesize")
 def synthesize_audio_endpoint(
     payload: JarvisAudioSynthesizeRequest,
     current_user: Dict[str, Any] = Depends(get_current_user)
 ):
-    """Synthesizes text locally into playable WAV audio stream for Marathi, Hindi, and English."""
-    wav_bytes = local_tts_engine.synthesize_wav(
+    """Synthesizes text into playable WAV audio stream using ElevenLabs or local fallback."""
+    user_id = current_user.get("username", "admin")
+    prefs = get_user_preferences(user_id)
+    res = local_tts_engine.synthesize_with_metadata(
         text=payload.text,
         language=payload.language,
-        voice_id=payload.voice_id,
+        voice_id=payload.voice_id or getattr(prefs, "tts_voice_id", "RDWdsTU6N02BFftbIEAp"),
         speech_rate=payload.speed,
-        speech_pitch=payload.pitch
+        speech_pitch=payload.pitch,
+        preferred_provider=payload.provider or getattr(prefs, "tts_provider", "elevenlabs"),
+        model_id=payload.model_id or getattr(prefs, "tts_model", "eleven_multilingual_v2"),
     )
-    return Response(content=wav_bytes, media_type="audio/wav")
+    return Response(
+        content=res["audio_bytes"],
+        media_type="audio/wav",
+        headers={
+            "X-TTS-Provider": str(res["provider_used"]),
+            "X-TTS-Fallback": str(res["fallback_used"]).lower(),
+        },
+    )
 
 @router.post("/voice/synthesize-json", response_model=JarvisAudioSynthesizeResponse)
 def synthesize_audio_json_endpoint(
     payload: JarvisAudioSynthesizeRequest,
     current_user: Dict[str, Any] = Depends(get_current_user)
 ):
-    """Synthesizes speech locally and returns base64 WAV payload."""
-    wav_bytes = local_tts_engine.synthesize_wav(
+    """Synthesizes speech and returns base64 WAV payload with provider & fallback metadata."""
+    user_id = current_user.get("username", "admin")
+    prefs = get_user_preferences(user_id)
+    res = local_tts_engine.synthesize_with_metadata(
         text=payload.text,
         language=payload.language,
-        voice_id=payload.voice_id,
+        voice_id=payload.voice_id or getattr(prefs, "tts_voice_id", "RDWdsTU6N02BFftbIEAp"),
         speech_rate=payload.speed,
-        speech_pitch=payload.pitch
+        speech_pitch=payload.pitch,
+        preferred_provider=payload.provider or getattr(prefs, "tts_provider", "elevenlabs"),
+        model_id=payload.model_id or getattr(prefs, "tts_model", "eleven_multilingual_v2"),
     )
-    b64 = base64.b64encode(wav_bytes).decode("ascii")
-    voice = local_tts_engine.get_default_voice_for_language(payload.language)
+    b64 = base64.b64encode(res["audio_bytes"]).decode("ascii")
     return JarvisAudioSynthesizeResponse(
         audio_base64=b64,
         format="wav",
         duration_seconds=round(len(payload.text) * 0.055 / max(0.5, payload.speed), 2),
         sample_rate=local_tts_engine.sample_rate,
-        voice_id=payload.voice_id or voice["id"],
-        is_local=True
+        voice_id=res["voice_id"],
+        is_local=res["is_local"],
+        provider_used=res["provider_used"],
+        fallback_used=res["fallback_used"],
+        status_detail=res["detail"],
     )
+
+
+class VoiceConversationStartRequest(BaseModel):
+    language: str = "auto"
+    mic_permission_granted: bool = False
+    voice_id: Optional[str] = None
+    provider: Optional[str] = None
+
+
+class VoiceConversationTurnRequest(BaseModel):
+    session_id: str
+    text: Optional[str] = None
+    audio_base64: Optional[str] = None
+    language: Optional[str] = None
+    speed: Optional[float] = None
+    voice_id: Optional[str] = None
+    provider: Optional[str] = None
+
+
+class VoiceConversationControlRequest(BaseModel):
+    session_id: str
+
+
+@router.post("/voice/conversation/start")
+def start_voice_conversation(
+    payload: VoiceConversationStartRequest,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    from ..jarvis.voice_session_manager import voice_conversation_manager
+    user_id = current_user.get("username", "admin")
+    try:
+        return voice_conversation_manager.start_session(
+            user_id=user_id,
+            language=payload.language,
+            mic_permission_granted=payload.mic_permission_granted,
+            voice_id=payload.voice_id,
+            provider=payload.provider,
+        )
+    except PermissionError as pe:
+        raise HTTPException(status_code=403, detail=str(pe))
+
+
+@router.post("/voice/conversation/turn")
+async def voice_conversation_turn(
+    payload: VoiceConversationTurnRequest,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    from ..jarvis.voice_session_manager import voice_conversation_manager
+    user_id = current_user.get("username", "admin")
+    try:
+        return await voice_conversation_manager.process_turn(
+            session_id=payload.session_id,
+            user_id=user_id,
+            current_user=current_user,
+            text=payload.text,
+            audio_base64=payload.audio_base64,
+            language=payload.language,
+            speed=payload.speed,
+            voice_id=payload.voice_id,
+            provider=payload.provider,
+        )
+    except KeyError as ke:
+        raise HTTPException(status_code=404, detail=str(ke))
+    except RuntimeError as re_err:
+        raise HTTPException(status_code=409, detail=str(re_err))
+
+
+@router.post("/voice/conversation/interrupt")
+def interrupt_voice_conversation(
+    payload: VoiceConversationControlRequest,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    from ..jarvis.voice_session_manager import voice_conversation_manager
+    user_id = current_user.get("username", "admin")
+    try:
+        return voice_conversation_manager.interrupt_session(payload.session_id, user_id)
+    except KeyError as ke:
+        raise HTTPException(status_code=404, detail=str(ke))
+
+
+@router.post("/voice/conversation/end")
+def end_voice_conversation(
+    payload: VoiceConversationControlRequest,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    from ..jarvis.voice_session_manager import voice_conversation_manager
+    user_id = current_user.get("username", "admin")
+    try:
+        return voice_conversation_manager.end_session(payload.session_id, user_id)
+    except KeyError as ke:
+        raise HTTPException(status_code=404, detail=str(ke))
+
+
+@router.get("/voice/conversation/{session_id}")
+def get_voice_conversation_status(
+    session_id: str,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    from ..jarvis.voice_session_manager import voice_conversation_manager
+    user_id = current_user.get("username", "admin")
+    sess = voice_conversation_manager.get_session(session_id, user_id)
+    if not sess:
+        raise HTTPException(status_code=404, detail="Voice conversation session not found.")
+    return sess
 
 @router.post("/cyber/stego/inspect")
 def inspect_stego_endpoint(

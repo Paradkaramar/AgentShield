@@ -37,7 +37,9 @@ from .api import (
     behavioral_ir_routes,
     network_intel_routes,
     multi_device_routes,
-    backup_routes
+    backup_routes,
+    redteam_center_routes,
+    intelligence_center_routes
 )
 from .services.network_monitor import network_monitoring_service
 from .services.autonomous_manager import recover_autonomous_tasks_on_startup
@@ -110,6 +112,8 @@ app.include_router(behavioral_ir_routes.router)
 app.include_router(network_intel_routes.router)
 app.include_router(multi_device_routes.router)
 app.include_router(backup_routes.router)
+app.include_router(redteam_center_routes.router)
+app.include_router(intelligence_center_routes.router)
 
 @app.get("/", tags=["Health & Status"])
 @app.head("/", include_in_schema=False)

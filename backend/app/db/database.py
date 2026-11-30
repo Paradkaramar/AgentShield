@@ -1459,6 +1459,106 @@ def init_db():
             created_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_cross_threat_type ON cross_device_threat_correlations(threat_type, status);
+
+        -- Stage 21: Autonomous Red Team Reconnaissance & Vulnerability Assessment
+        CREATE TABLE IF NOT EXISTS redteam_scopes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            scope_id TEXT UNIQUE NOT NULL,
+            name TEXT NOT NULL,
+            authorized_domains_json TEXT NOT NULL DEFAULT '[]',
+            authorized_cidrs_json TEXT NOT NULL DEFAULT '[]',
+            excluded_targets_json TEXT NOT NULL DEFAULT '[]',
+            allow_private_ips INTEGER NOT NULL DEFAULT 0,
+            max_rps INTEGER NOT NULL DEFAULT 5,
+            max_concurrency INTEGER NOT NULL DEFAULT 2,
+            max_duration_seconds INTEGER NOT NULL DEFAULT 300,
+            max_requests INTEGER NOT NULL DEFAULT 500,
+            authorization_evidence TEXT NOT NULL,
+            created_by TEXT NOT NULL,
+            valid_from TEXT NOT NULL,
+            valid_until TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'ACTIVE',
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_rt_scope_status ON redteam_scopes(status, valid_until);
+
+        CREATE TABLE IF NOT EXISTS redteam_assessments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            assessment_id TEXT UNIQUE NOT NULL,
+            scope_id TEXT NOT NULL,
+            target TEXT NOT NULL,
+            task_prompt TEXT NOT NULL DEFAULT '',
+            requested_mode TEXT NOT NULL DEFAULT 'FULL_ASSESSMENT',
+            status TEXT NOT NULL DEFAULT 'PLANNED',
+            current_stage TEXT NOT NULL DEFAULT 'PLANNING',
+            progress_pct INTEGER NOT NULL DEFAULT 0,
+            scan_plan_json TEXT NOT NULL DEFAULT '{}',
+            active_tools_json TEXT NOT NULL DEFAULT '[]',
+            approval_id INTEGER,
+            approval_status TEXT NOT NULL DEFAULT 'NOT_REQUIRED',
+            cancel_requested INTEGER NOT NULL DEFAULT 0,
+            pause_requested INTEGER NOT NULL DEFAULT 0,
+            request_count INTEGER NOT NULL DEFAULT 0,
+            error_message TEXT,
+            created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            started_at TEXT,
+            completed_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_rt_assess_status ON redteam_assessments(status, created_at);
+
+        CREATE TABLE IF NOT EXISTS redteam_assessment_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            assessment_id TEXT NOT NULL,
+            stage TEXT NOT NULL,
+            tool_name TEXT NOT NULL DEFAULT 'orchestrator',
+            level TEXT NOT NULL DEFAULT 'INFO',
+            message TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_rt_logs_assess ON redteam_assessment_logs(assessment_id, id);
+
+        CREATE TABLE IF NOT EXISTS redteam_discovered_assets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            asset_id TEXT UNIQUE NOT NULL,
+            assessment_id TEXT NOT NULL,
+            asset_type TEXT NOT NULL,
+            host TEXT NOT NULL,
+            ip_address TEXT,
+            port INTEGER,
+            protocol TEXT,
+            service_name TEXT,
+            service_version TEXT,
+            url TEXT,
+            tls_info_json TEXT NOT NULL DEFAULT '{}',
+            technologies_json TEXT NOT NULL DEFAULT '[]',
+            source_tool TEXT NOT NULL,
+            discovered_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_rt_assets_assess ON redteam_discovered_assets(assessment_id, asset_type);
+
+        CREATE TABLE IF NOT EXISTS redteam_findings (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            finding_id TEXT UNIQUE NOT NULL,
+            assessment_id TEXT NOT NULL,
+            fingerprint TEXT NOT NULL,
+            target_asset TEXT NOT NULL,
+            url_ip_port TEXT NOT NULL,
+            title TEXT NOT NULL,
+            description TEXT NOT NULL,
+            evidence TEXT NOT NULL,
+            source_tool TEXT NOT NULL,
+            contributing_tools_json TEXT NOT NULL DEFAULT '[]',
+            cve_cwe TEXT,
+            severity TEXT NOT NULL DEFAULT 'INFO',
+            confidence REAL NOT NULL DEFAULT 0.7,
+            finding_origin TEXT NOT NULL DEFAULT 'VERIFIED_TOOL',
+            verification_status TEXT NOT NULL DEFAULT 'UNVERIFIED',
+            remediation TEXT NOT NULL DEFAULT '',
+            first_detected_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_rt_findings_assess ON redteam_findings(assessment_id, severity);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_rt_findings_dedup ON redteam_findings(assessment_id, fingerprint);
         """)
 
         # Migration helper for older starter DB columns if already created

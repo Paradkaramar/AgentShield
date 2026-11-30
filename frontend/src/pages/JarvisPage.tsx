@@ -11,6 +11,7 @@ import { JarvisMicButton } from "../components/jarvis/JarvisMicButton";
 import { JarvisSecurityHUD } from "../components/jarvis/JarvisSecurityHUD";
 import { JarvisChatPanel } from "../components/jarvis/JarvisChatPanel";
 import { JarvisVoiceDiagnosticsPanel } from "../components/jarvis/JarvisVoiceDiagnosticsPanel";
+import { JarvisVoiceSettingsPanel } from "../components/jarvis/JarvisVoiceSettingsPanel";
 import { JarvisMemoryPanel } from "../components/jarvis/JarvisMemoryPanel";
 import { LiveIntelligenceHub } from "../components/jarvis/LiveIntelligenceHub";
 import { ReaLabPanel } from "../components/ReaLabPanel";
@@ -24,7 +25,8 @@ import {
   sendJarvisMessage, confirmJarvisAction, getJarvisBriefing,
   getJarvisPreferences, saveJarvisPreferences, clearJarvisHistory,
   getJarvisTools, getJarvisVoiceEngines, synthesizeAudioJson,
-  getAIHealth, getDualModelStatus
+  getAIHealth, getDualModelStatus,
+  startVoiceConversation, interruptVoiceConversation, endVoiceConversation
 } from "../api";
 
 export type JarvisTab =
@@ -77,6 +79,7 @@ export const JarvisPage: React.FC<Props> = ({
   const [aiHealth, setAiHealth] = useState<AIHealthResponsePayload | null>(null);
   const [aiMode, setAiMode] = useState<"local" | "online" | "auto">("auto");
   const [dualModelStatus, setDualModelStatus] = useState<AIDualModelStatusPayload | null>(null);
+  const [voiceConvSessionId, setVoiceConvSessionId] = useState<string | null>(null);
   const isTurnInFlightRef = React.useRef(false);
   const abortControllerRef = React.useRef<AbortController | null>(null);
 
@@ -490,8 +493,40 @@ export const JarvisPage: React.FC<Props> = ({
 
   const handleInterruptPlayback = () => {
     jarvisVoice.interruptPlayback();
-    setJarvisState("IDLE");
+    setJarvisState("INTERRUPTED");
     setIsPaused(false);
+    if (voiceConvSessionId) {
+      interruptVoiceConversation(voiceConvSessionId).catch(() => {});
+    }
+  };
+
+  const handleStartConversation = async () => {
+    const granted = await jarvisVoice.requestMicrophonePermission();
+    if (!granted) {
+      setErrorMessage("Microphone permission denied. Please allow microphone access to start voice conversation.");
+      return;
+    }
+    try {
+      const sess = await startVoiceConversation(selectedLanguage, true);
+      setVoiceConvSessionId(sess.session_id);
+      jarvisVoice.setContinuousMode(true);
+      setIsContinuousVoice(true);
+      await jarvisVoice.startListening();
+    } catch (e: any) {
+      setErrorMessage(e?.message || "Failed to start voice conversation.");
+    }
+  };
+
+  const handleEndConversation = async () => {
+    jarvisVoice.interruptPlayback();
+    jarvisVoice.stopListening();
+    jarvisVoice.setContinuousMode(false);
+    setIsContinuousVoice(false);
+    setJarvisState("IDLE");
+    if (voiceConvSessionId) {
+      await endVoiceConversation(voiceConvSessionId).catch(() => {});
+      setVoiceConvSessionId(null);
+    }
   };
 
   return (
@@ -550,6 +585,44 @@ export const JarvisPage: React.FC<Props> = ({
           >
             <span>{isWakeWordEnabled ? "WAKE: HEY AMOJA" : "WAKE: OFF"}</span>
           </button>
+
+          {/* Stage 24: Real-Time Conversation Session Controls */}
+          {!voiceConvSessionId ? (
+            <button
+              type="button"
+              className="tab-btn"
+              onClick={handleStartConversation}
+              title="Start two-way conversational voice session"
+              style={{ borderColor: "#10b981", color: "#10b981" }}
+            >
+              <Mic size={14} />
+              <span>START CONVERSATION</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="tab-btn"
+              onClick={handleEndConversation}
+              title="End active voice conversation and release microphone"
+              style={{ borderColor: "#ef4444", color: "#ef4444" }}
+            >
+              <Square size={12} fill="currentColor" />
+              <span>END CONVERSATION</span>
+            </button>
+          )}
+
+          {jarvisState === "INTERRUPTED" && (
+            <button
+              type="button"
+              className="tab-btn"
+              onClick={() => jarvisVoice.startListening()}
+              title="Resume listening after interruption"
+              style={{ borderColor: "#f59e0b", color: "#f59e0b", background: "rgba(245, 158, 11, 0.16)" }}
+            >
+              <Mic size={14} />
+              <span>INTERRUPTED — RESUME</span>
+            </button>
+          )}
 
           {/* Hands-Free Continuous Voice Toggle */}
           <button
@@ -1314,6 +1387,12 @@ export const JarvisPage: React.FC<Props> = ({
                   <span>Enable Spoken Voice Responses (Speech Synthesis)</span>
                 </label>
               </div>
+
+              {/* Stage 23: AMOJA Advanced Voice Settings & Testing */}
+              <JarvisVoiceSettingsPanel
+                preferences={preferences}
+                onPreferencesChange={setPreferences}
+              />
 
               {/* Local Engine Diagnostics Box */}
               <div className="engine-diagnostics-box">

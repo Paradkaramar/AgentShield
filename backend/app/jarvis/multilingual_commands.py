@@ -1221,4 +1221,45 @@ def parse_multilingual_intent(
                 break
         return "device_execute_lifecycle_action", {"device_id": target_dev, "action": action}, "Device Security", lang
 
+    # 58. Stage 21 Autonomous Red Team Reconnaissance & Vulnerability Assessment (EN, Hinglish, HI, MR)
+    if any(phrase in p or phrase in p_norm for phrase in [
+        "red team tools", "check redteam tools", "redteam tool status",
+        "रेड टीम टूल्स", "रेड टीम उपकरणे तपासा"
+    ]):
+        return "redteam_check_tool_status", {}, "Red Team Center", lang
+
+    if any(phrase in p or phrase in p_norm for phrase in [
+        "cancel redteam scan", "cancel assessment", "stop redteam scan",
+        "स्कॅन रद्द करा", "स्कैन रद्द करो"
+    ]):
+        m_id = re.search(r"(rt-[a-z0-9]+)", p)
+        return "redteam_cancel_scan", {"assessment_id": m_id.group(1) if m_id else ""}, "Red Team Center", lang
+
+    if any(phrase in p or phrase in p_norm for phrase in [
+        "redteam progress", "assessment progress", "scan progress",
+        "स्कॅन प्रगती", "स्कैन प्रगति"
+    ]):
+        m_id = re.search(r"(rt-[a-z0-9]+)", p)
+        return "redteam_get_scan_progress", {"assessment_id": m_id.group(1) if m_id else ""}, "Red Team Center", lang
+
+    if any(phrase in p or phrase in p_norm for phrase in [
+        "redteam report", "assessment report", "generate redteam report",
+        "रेड टीम रिपोर्ट", "रेड टीम अहवाल"
+    ]):
+        m_id = re.search(r"(rt-[a-z0-9]+)", p)
+        return "redteam_generate_report", {"assessment_id": m_id.group(1) if m_id else ""}, "Red Team Center", lang
+
+    if any(phrase in p or phrase in p_norm for phrase in [
+        "reconnaissance and vulnerability assessment", "perform reconnaissance", "vulnerability assessment on",
+        "authorized website", "red team assessment", "recon aur vulnerability",
+        "अधिकृत वेबसाइट", "भेद्यता मूल्यांकन", "वेध चाचणी"
+    ]):
+        from ..services.redteam_orchestrator import parse_nl_assessment_request
+        parsed = parse_nl_assessment_request(clean)
+        return "redteam_create_assessment", {
+            "target": parsed["target"],
+            "task_prompt": clean,
+            "mode": parsed["mode"],
+        }, "Red Team Center", lang
+
     return None, {}, None, lang

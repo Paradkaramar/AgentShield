@@ -1231,6 +1231,73 @@ TOOL_REGISTRY: Dict[str, Dict[str, Any]] = {
             "reason": {"type": "string", "description": "Operator justification", "default": "Operator initiated lifecycle change"}
         },
         "allowed_roles": ["admin", "operator"]
+    },
+    "redteam_check_tool_status": {
+        "description": "Inspect installed Red Team tools (Subfinder, Amass, DNSRecon, HTTPX, Nmap, Nuclei, SpiderFoot, Testssl, WhatWeb) and safe fallback readiness.",
+        "category": "redteam_assessment",
+        "parameters": {},
+        "allowed_roles": ["admin", "security_analyst", "operator"]
+    },
+    "redteam_create_assessment": {
+        "description": "Create an authorized Red Team reconnaissance and vulnerability assessment plan for a target within an approved scope.",
+        "category": "redteam_assessment",
+        "parameters": {
+            "target": {"type": "string", "description": "Authorized target domain, IP, or URL"},
+            "scope_id": {"type": "string", "description": "Authorized scope ID"},
+            "task_prompt": {"type": "string", "description": "Natural-language task description", "default": ""},
+            "mode": {"type": "string", "description": "PASSIVE_ONLY, SERVICE_DISCOVERY, or FULL_ASSESSMENT", "default": "FULL_ASSESSMENT"}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator"]
+    },
+    "redteam_get_scan_plan": {
+        "description": "Retrieve the scan plan, selected tools, rate limits, and approval status for an assessment.",
+        "category": "redteam_assessment",
+        "parameters": {
+            "assessment_id": {"type": "string", "description": "Assessment ID"}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor"]
+    },
+    "redteam_start_approved_scan": {
+        "description": "Start a planned Red Team assessment. Passive recon runs under scope; active stages strictly require prior human approval.",
+        "category": "redteam_assessment",
+        "parameters": {
+            "assessment_id": {"type": "string", "description": "Assessment ID"},
+            "passive_only": {"type": "boolean", "description": "Run passive reconnaissance only", "default": False}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator"]
+    },
+    "redteam_get_scan_progress": {
+        "description": "Get live execution stage, progress percentage, active tools, discovered assets, and logs for an assessment.",
+        "category": "redteam_assessment",
+        "parameters": {
+            "assessment_id": {"type": "string", "description": "Assessment ID"}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor"]
+    },
+    "redteam_get_findings": {
+        "description": "Retrieve normalized, deduplicated findings and severity distribution for an assessment.",
+        "category": "redteam_assessment",
+        "parameters": {
+            "assessment_id": {"type": "string", "description": "Assessment ID"},
+            "severity": {"type": "string", "description": "Optional severity filter", "default": ""}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor"]
+    },
+    "redteam_generate_report": {
+        "description": "Generate an executive & technical Red Team assessment report with limitations and remediation steps.",
+        "category": "redteam_assessment",
+        "parameters": {
+            "assessment_id": {"type": "string", "description": "Assessment ID"}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor"]
+    },
+    "redteam_cancel_scan": {
+        "description": "Cancel a running or planned Red Team assessment and record audit entry.",
+        "category": "redteam_assessment",
+        "parameters": {
+            "assessment_id": {"type": "string", "description": "Assessment ID"}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator"]
     }
 }
 
@@ -3175,7 +3242,12 @@ def execute_file_explorer_manage_folder_permission(db: sqlite3.Connection, param
     return {"status": "ERROR", "message": f"Unknown action '{action}'. Valid actions: list, authorize, revoke."}
 
 def execute_orchestrator_create_task(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    from ..engines.orchestrator import generate_task_plan, create_orchestrator_task, execute_orchestrator_task
+    from ..engines.orchestrator import (
+        generate_task_plan,
+        create_orchestrator_task,
+        execute_orchestrator_task,
+        get_orchestrator_agent,
+    )
     obj = params.get("objective", "").strip() or "Perform multi-agent security audit"
     auto_exec = bool(params.get("auto_execute", True))
     u = user or {"username": "secops-operator", "role": "operator"}
@@ -3183,13 +3255,36 @@ def execute_orchestrator_create_task(db: sqlite3.Connection, params: Dict[str, A
     task = create_orchestrator_task(obj, plan["plan_steps"], created_by=u.get("username", "operator"), db=db)
     if auto_exec:
         task = execute_orchestrator_task(task["id"], user=u, db=db)
+
+    agent_names: List[str] = []
+    for aid in task.get("required_agents", []):
+        ag = get_orchestrator_agent(aid, db=db)
+        agent_names.append(ag["name"] if ag else aid)
+
+    status_val = task.get("status", "PENDING")
+    if status_val == "COMPLETED":
+        progress_message = f"Completed across {', '.join(agent_names) or 'specialized agents'}."
+    elif status_val == "PAUSED_FOR_APPROVAL":
+        progress_message = (
+            f"Paused awaiting explicit operator approval before continuing ({', '.join(agent_names)})."
+        )
+    elif status_val == "FAILED":
+        progress_message = f"Task failed: {task.get('error_details') or 'Execution error'}."
+    else:
+        progress_message = f"Task is {task.get('lifecycle_state', status_val)} with {', '.join(agent_names)}."
+
     return {
         "task_id": task["id"],
         "status": task["status"],
+        "lifecycle_state": task.get("lifecycle_state", task["status"]),
+        "task_category": plan.get("task_category", "multi_agent_workflow"),
         "user_objective": task["user_objective"],
         "total_steps": task["total_steps"],
         "current_step_index": task["current_step_index"],
         "required_agents": task["required_agents"],
+        "active_agents": agent_names,
+        "progress_message": progress_message,
+        "aggregated_result": task.get("aggregated_result", {}),
         "steps": task.get("steps", [])
     }
 
@@ -3934,8 +4029,94 @@ TOOL_HANDLERS: Dict[str, Any] = {
     "device_evaluate_zero_trust_posture": execute_device_evaluate_zero_trust_posture,
     "device_stage_remote_command": execute_device_stage_remote_command,
     "device_correlate_cross_device_threats": execute_device_correlate_cross_device_threats,
-    "device_execute_lifecycle_action": execute_device_execute_lifecycle_action
+    "device_execute_lifecycle_action": execute_device_execute_lifecycle_action,
+    "redteam_check_tool_status": lambda db, p, user=None: _rt_check_tool_status(),
+    "redteam_create_assessment": lambda db, p, user=None: _rt_create_assessment(p, user),
+    "redteam_get_scan_plan": lambda db, p, user=None: _rt_get_scan_plan(p),
+    "redteam_start_approved_scan": lambda db, p, user=None: _rt_start_approved_scan(p, user),
+    "redteam_get_scan_progress": lambda db, p, user=None: _rt_get_scan_progress(p),
+    "redteam_get_findings": lambda db, p, user=None: _rt_get_findings(p),
+    "redteam_generate_report": lambda db, p, user=None: _rt_generate_report(p),
+    "redteam_cancel_scan": lambda db, p, user=None: _rt_cancel_scan(p, user),
 }
+
+
+def _rt_check_tool_status() -> Dict[str, Any]:
+    from ..engines.redteam_tool_registry import get_tool_registry
+    tools = get_tool_registry()
+    return {"status": "SUCCESS", "total_tools": len(tools), "tools": tools}
+
+
+def _rt_create_assessment(params: Dict[str, Any], user: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    from ..services.redteam_orchestrator import create_assessment, parse_nl_assessment_request
+    from ..engines.redteam_scope_gateway import list_scopes
+    target = params.get("target") or ""
+    task_prompt = params.get("task_prompt") or ""
+    if not target and task_prompt:
+        target = parse_nl_assessment_request(task_prompt)["target"]
+    scope_id = params.get("scope_id")
+    if not scope_id:
+        scopes = [s for s in list_scopes() if s.get("status") == "ACTIVE"]
+        if not scopes:
+            return {"status": "SCOPE_REQUIRED", "message": "No active authorized Red Team scope exists. Create an authorized scope first."}
+        scope_id = scopes[0]["scope_id"]
+    actor = (user or {}).get("username", "operator")
+    try:
+        assess = create_assessment(target=target, scope_id=scope_id, created_by=actor, task_prompt=task_prompt, mode=params.get("mode", "FULL_ASSESSMENT"))
+        return {"status": "PLANNED", "assessment": assess}
+    except Exception as exc:
+        return {"status": "BLOCKED", "error": str(exc)}
+
+
+def _rt_get_scan_plan(params: Dict[str, Any]) -> Dict[str, Any]:
+    from ..services.redteam_orchestrator import get_assessment
+    a = get_assessment(params.get("assessment_id", ""))
+    if not a:
+        return {"error": "Assessment not found"}
+    return {"assessment_id": a["assessment_id"], "status": a["status"], "approval_status": a["approval_status"], "approval_id": a["approval_id"], "scan_plan": a["scan_plan"]}
+
+
+def _rt_start_approved_scan(params: Dict[str, Any], user: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    from ..services.redteam_orchestrator import execute_assessment
+    actor = (user or {}).get("username", "operator")
+    return execute_assessment(params.get("assessment_id", ""), actor=actor, passive_only=bool(params.get("passive_only", False)))
+
+
+def _rt_get_scan_progress(params: Dict[str, Any]) -> Dict[str, Any]:
+    from ..services.redteam_orchestrator import get_assessment
+    a = get_assessment(params.get("assessment_id", ""))
+    if not a:
+        return {"error": "Assessment not found"}
+    return {
+        "assessment_id": a["assessment_id"],
+        "target": a["target"],
+        "status": a["status"],
+        "current_stage": a["current_stage"],
+        "progress_pct": a["progress_pct"],
+        "active_tools": a["active_tools"],
+        "assets_count": len(a["assets"]),
+        "findings_count": len(a["findings"]),
+        "severity_distribution": a["severity_distribution"],
+        "logs": a["logs"][-20:],
+    }
+
+
+def _rt_get_findings(params: Dict[str, Any]) -> Dict[str, Any]:
+    from ..engines.redteam_findings_engine import list_findings, get_severity_distribution
+    aid = params.get("assessment_id", "")
+    sev = params.get("severity") or None
+    return {"assessment_id": aid, "severity_distribution": get_severity_distribution(aid), "findings": list_findings(aid, severity=sev)}
+
+
+def _rt_generate_report(params: Dict[str, Any]) -> Dict[str, Any]:
+    from ..services.redteam_report_service import generate_report_data
+    return generate_report_data(params.get("assessment_id", ""))
+
+
+def _rt_cancel_scan(params: Dict[str, Any], user: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    from ..services.redteam_orchestrator import control_assessment
+    actor = (user or {}).get("username", "operator")
+    return control_assessment(params.get("assessment_id", ""), "CANCEL", actor=actor)
 
 def dispatch_tool(tool_name: str, arguments: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
     """Dispatches tool execution safely with error handling and real DB connection."""

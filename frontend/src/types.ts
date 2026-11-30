@@ -165,7 +165,7 @@ export type GraphEdge = {
   risk?: number;
 };
 
-export type JarvisState = "IDLE" | "LISTENING" | "PROCESSING" | "SPEAKING" | "ERROR";
+export type JarvisState = "IDLE" | "LISTENING" | "PROCESSING" | "SPEAKING" | "INTERRUPTED" | "ERROR";
 export type JarvisLanguage = "en" | "hi" | "mr" | "hinglish" | "auto";
 
 export type JarvisToolCall = {
@@ -336,6 +336,10 @@ export type JarvisPreferences = {
   mic_muted?: boolean;
   personality_mode?: "friendly" | "security";
   ai_mode?: "local" | "online" | "auto";
+  tts_provider?: "elevenlabs" | "local";
+  tts_voice_id?: string;
+  tts_model?: string;
+  voice_volume?: number;
 };
 
 export type JarvisVoiceEngineInfo = {

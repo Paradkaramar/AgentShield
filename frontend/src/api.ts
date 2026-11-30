@@ -151,7 +151,10 @@ export async function synthesizeAudioJson(
   language: string = "en",
   voiceId?: string,
   speed: number = 1.0,
-  pitch: number = 1.0
+  pitch: number = 1.0,
+  provider?: string,
+  modelId?: string,
+  signal?: AbortSignal
 ) {
   return request<{
     audio_base64: string;
@@ -160,16 +163,67 @@ export async function synthesizeAudioJson(
     sample_rate: number;
     voice_id: string;
     is_local: boolean;
+    provider_used?: string;
+    fallback_used?: boolean;
+    status_detail?: string;
   }>("/api/jarvis/voice/synthesize-json", {
     method: "POST",
+    signal,
     body: JSON.stringify({
       text,
       language,
       voice_id: voiceId,
       speed,
-      pitch
+      pitch,
+      provider,
+      model_id: modelId
     })
   });
+}
+
+export async function getJarvisVoiceStatus() {
+  return request<{
+    api_configured: boolean;
+    elevenlabs_status: string;
+    current_active_provider: string;
+    last_synthesis_status: string;
+    fallback_active: boolean;
+    last_error?: string | null;
+    default_voice_id: string;
+    default_voice_name: string;
+    default_model: string;
+    preferences: Record<string, any>;
+  }>("/api/jarvis/voice/status");
+}
+
+export async function startVoiceConversation(language: string = "auto", micPermissionGranted: boolean = true) {
+  return request<{ session_id: string; state: string; preferred_language: string }>(
+    "/api/jarvis/voice/conversation/start",
+    {
+      method: "POST",
+      body: JSON.stringify({ language, mic_permission_granted: micPermissionGranted }),
+    }
+  );
+}
+
+export async function interruptVoiceConversation(sessionId: string) {
+  return request<{ session_id: string; state: string; interruption_count: number }>(
+    "/api/jarvis/voice/conversation/interrupt",
+    {
+      method: "POST",
+      body: JSON.stringify({ session_id: sessionId }),
+    }
+  );
+}
+
+export async function endVoiceConversation(sessionId: string) {
+  return request<{ session_id: string; state: string }>(
+    "/api/jarvis/voice/conversation/end",
+    {
+      method: "POST",
+      body: JSON.stringify({ session_id: sessionId }),
+    }
+  );
 }
 
 // ============================================================================
@@ -1109,6 +1163,14 @@ export interface OrchestratorAgent {
     max_network_calls_per_task?: number;
   };
   last_heartbeat: string;
+  version?: string;
+  domain?: string;
+  availability_status?: string;
+  execution_limits?: {
+    max_concurrent: number;
+    timeout_seconds: number;
+    max_retries: number;
+  };
   created_at: string;
   updated_at: string;
 }
@@ -1143,6 +1205,18 @@ export interface OrchestratorTask {
   execution_log: string[];
   created_at: string;
   updated_at: string;
+  lifecycle_state?: string;
+  aggregated_result?: {
+    summary: string;
+    lifecycle_state: string;
+    agents_involved: string[];
+    total_steps: number;
+    completed_steps: number;
+    failed_steps: number;
+    waiting_approval_steps: number;
+    retries_used: number;
+    evidence_sources: Array<{ step_number: number; agent_id: string; source: string }>;
+  };
   steps?: OrchestratorTaskStep[];
 }
 
@@ -1234,6 +1308,30 @@ export async function cancelOrchestratorTask(
       body: JSON.stringify({ reason })
     }
   );
+}
+
+export async function pauseOrchestratorTask(
+  taskId: string,
+  reason?: string
+): Promise<{ message: string; task_id: string; status: string; task: OrchestratorTask }> {
+  return request<{ message: string; task_id: string; status: string; task: OrchestratorTask }>(
+    `/api/orchestrator/tasks/${encodeURIComponent(taskId)}/pause`,
+    {
+      method: "POST",
+      body: JSON.stringify({ reason })
+    }
+  );
+}
+
+export async function getOrchestratorFleetHealth(): Promise<{
+  total_agents: number;
+  healthy_agents: number;
+  degraded_agents: number;
+  disabled_agents: number;
+  fleet_status: string;
+  agents: OrchestratorAgent[];
+}> {
+  return request(`/api/orchestrator/agents/health`);
 }
 
 // =============================================================================

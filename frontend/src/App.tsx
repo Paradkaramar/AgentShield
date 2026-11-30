@@ -28,6 +28,7 @@ import { ShadowAiPage } from "./pages/ShadowAiPage";
 import { AttackGraphPage } from "./pages/AttackGraphPage";
 import { DelegationGraphPage } from "./pages/DelegationGraphPage";
 import { RedTeamPage } from "./pages/RedTeamPage";
+import { RedTeamAssessmentCenterPage } from "./pages/RedTeamAssessmentCenterPage";
 import { PredictiveRiskPage } from "./pages/PredictiveRiskPage";
 import { DigitalTwinPage } from "./pages/DigitalTwinPage";
 import { ToolProxyPage } from "./pages/ToolProxyPage";
@@ -41,6 +42,7 @@ import { SettingsPage } from "./pages/SettingsPage";
 import { ReleaseNotesPage } from "./pages/ReleaseNotesPage";
 import { LoginPage } from "./pages/LoginPage";
 import { JarvisPage } from "./pages/JarvisPage";
+import { AmojaIntelligenceCenterPage } from "./pages/AmojaIntelligenceCenterPage";
 import { JarvisModalDrawer } from "./components/jarvis/JarvisModalDrawer";
 import { Cpu } from "lucide-react";
 import { Agent, EventItem, Approval, SOC_Overview, User } from "./types";
@@ -235,6 +237,8 @@ export default function App() {
             <RedTeamPage agents={agents} onRefreshAll={refreshAll} />
           )}
 
+          {currentPage === "Red Team Center" && <RedTeamAssessmentCenterPage />}
+
           {currentPage === "Predictive Risk" && (
             <PredictiveRiskPage agents={agents} />
           )}
@@ -272,6 +276,8 @@ export default function App() {
           {currentPage === "Settings & RBAC" && <SettingsPage />}
 
           {currentPage === "Release Notes" && <ReleaseNotesPage />}
+
+          {currentPage === "Intelligence Center" && <AmojaIntelligenceCenterPage />}
 
           {currentPage === "Login" && (
             <LoginPage

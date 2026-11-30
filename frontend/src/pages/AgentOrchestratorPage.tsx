@@ -15,6 +15,7 @@ import {
   getOrchestratorTask,
   executeOrchestratorTask,
   cancelOrchestratorTask,
+  pauseOrchestratorTask,
   OrchestratorAgent,
   OrchestratorTask,
   OrchestratorTaskStep,
@@ -180,6 +181,17 @@ export const AgentOrchestratorPage: React.FC = () => {
       setTimeout(() => setSuccessNotice(null), 4000);
     } catch (err: any) {
       setError(err?.message || "Failed to cancel task");
+    }
+  };
+
+  const handlePauseTask = async (taskId: string) => {
+    try {
+      await pauseOrchestratorTask(taskId, "Paused by operator via Multi-Agent Control Center");
+      await refreshActiveTask(taskId);
+      setSuccessNotice(`Task ${taskId} paused`);
+      setTimeout(() => setSuccessNotice(null), 4000);
+    } catch (err: any) {
+      setError(err?.message || "Failed to pause task");
     }
   };
 
@@ -778,13 +790,22 @@ export const AgentOrchestratorPage: React.FC = () => {
                     )}
 
                     {activeTask.status !== "COMPLETED" && activeTask.status !== "CANCELLED" && activeTask.status !== "FAILED" && (
-                      <button
-                        onClick={() => handleCancelTask(activeTask.id)}
-                        className="px-3.5 py-1.5 bg-red-950/60 hover:bg-red-900/60 border border-red-800 text-red-300 font-semibold text-xs rounded-lg transition-colors flex items-center gap-1.5"
-                      >
-                        <X className="w-4 h-4" />
-                        Cancel Task
-                      </button>
+                      <>
+                        <button
+                          onClick={() => handlePauseTask(activeTask.id)}
+                          className="px-3.5 py-1.5 bg-amber-950/60 hover:bg-amber-900/60 border border-amber-800 text-amber-300 font-semibold text-xs rounded-lg transition-colors flex items-center gap-1.5"
+                        >
+                          <Pause className="w-4 h-4" />
+                          Pause Task
+                        </button>
+                        <button
+                          onClick={() => handleCancelTask(activeTask.id)}
+                          className="px-3.5 py-1.5 bg-red-950/60 hover:bg-red-900/60 border border-red-800 text-red-300 font-semibold text-xs rounded-lg transition-colors flex items-center gap-1.5"
+                        >
+                          <X className="w-4 h-4" />
+                          Cancel Task
+                        </button>
+                      </>
                     )}
 
                     <button
@@ -815,6 +836,22 @@ export const AgentOrchestratorPage: React.FC = () => {
                     />
                   </div>
                 </div>
+
+                {activeTask.aggregated_result && (
+                  <div className="mt-4 p-3.5 bg-gray-950/70 border border-gray-800 rounded-lg text-xs text-gray-300 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <span className="font-semibold text-indigo-300 mr-2">
+                        [{activeTask.lifecycle_state || activeTask.aggregated_result.lifecycle_state}]
+                      </span>
+                      <span>{activeTask.aggregated_result.summary}</span>
+                    </div>
+                    <div className="flex items-center gap-3 text-gray-400">
+                      <span>Agents: {activeTask.aggregated_result.agents_involved.length}</span>
+                      <span>Retries: {activeTask.aggregated_result.retries_used}</span>
+                      <span>Sources: {activeTask.aggregated_result.evidence_sources.length}</span>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Execution Stepper Grid */}
