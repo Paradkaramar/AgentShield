@@ -51,9 +51,17 @@ REGIONAL_ANCHORS = [
 ]
 
 
+RFC5737_TEST_NETWORKS = [
+    ipaddress.ip_network("198.51.100.0/24"),
+    ipaddress.ip_network("203.0.113.0/24"),
+    ipaddress.ip_network("192.0.2.0/24")
+]
+
+
 def is_private_or_local_ip(ip_str: str) -> bool:
     """Returns True if the IP belongs to RFC 1918, loopback, link-local, or CGNAT.
-    Guarantees private addresses are never geolocated to real Earth coordinates.
+    Guarantees private internal addresses are never geolocated to real Earth coordinates.
+    RFC 5737 test-net blocks are treated as external simulation/test targets.
     """
     clean = (ip_str or "").strip()
     if not clean or clean.lower() in ("localhost", "local", "lan"):
@@ -61,6 +69,8 @@ def is_private_or_local_ip(ip_str: str) -> bool:
 
     try:
         ip = ipaddress.ip_address(clean)
+        if any(ip in net for net in RFC5737_TEST_NETWORKS):
+            return False
         return (
             ip.is_private or
             ip.is_loopback or

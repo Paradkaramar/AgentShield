@@ -4,7 +4,8 @@ import {
   AlertTriangle, Eye, Lock, Crosshair, Network, GitFork,
   Cpu, FileCode, History, Database, FileText, KeyRound,
   TrendingUp, Activity, Terminal, Settings as SettingsIcon,
-  Compass, Zap, Wifi, Flame, Laptop, Globe as GlobeIcon
+  Compass, Zap, Wifi, Flame, Laptop, Globe as GlobeIcon, Mail,
+  FolderOpen, Boxes, Calendar, BookOpen
 } from "lucide-react";
 
 interface Props {
@@ -27,7 +28,17 @@ export const Sidebar: React.FC<Props> = ({
       title: "CONTROL PLANE",
       items: [
         { name: "Overview", icon: LayoutDashboard },
+        { name: "Defense Center", icon: ShieldCheck },
+        { name: "Behavioral IR", icon: Zap },
+        { name: "Live Threat Map", icon: GlobeIcon },
+        { name: "Multi-Device Hub", icon: Laptop },
         { name: "Device Security", icon: Laptop },
+        { name: "Agent Orchestrator", icon: Boxes },
+        { name: "File Explorer", icon: FolderOpen },
+        { name: "Gmail Security", icon: Mail },
+        { name: "Productivity Hub", icon: Calendar },
+        { name: "Knowledge Base", icon: BookOpen },
+        { name: "Autonomous Agents", icon: Bot },
         { name: "AMOJA AI Assistant", icon: Cpu, isJarvis: true },
         { name: "Real-Time Monitor", icon: Activity },
         { name: "Three-Layer Firewall", icon: Flame },
@@ -74,6 +85,7 @@ export const Sidebar: React.FC<Props> = ({
         { name: "Secret Manager", icon: KeyRound },
         { name: "Behavioral Drift", icon: Activity },
         { name: "Settings & RBAC", icon: SettingsIcon },
+        { name: "Release Notes", icon: FileText },
       ]
     }
   ];

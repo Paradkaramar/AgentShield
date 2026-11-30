@@ -43,6 +43,9 @@ class DeviceEnrollmentRequest(BaseModel):
 class ConsentUpdateRequest(BaseModel):
     permissions: Dict[str, bool]
 
+class DeviceControlRequest(BaseModel):
+    action: str
+
 class TelemetryPushRequest(BaseModel):
     device_id: str
     cpu_percent: float
@@ -179,9 +182,10 @@ def enroll_device(req: DeviceEnrollmentRequest):
             ("diagnostic_telemetry", "Diagnostic & Health Telemetry", "Agent daemon memory, CPU load, and uptime telemetry", 0, 1, 0),
         ]
 
+        user_perms = req.consent_permissions or {}
         for pkey, dname, desc, is_mand, def_grant, req_admin in consent_catalog:
             # If user explicitly specified, respect it (unless mandatory)
-            granted = 1 if is_mand else (1 if req.consent_permissions.get(pkey, def_grant) else 0)
+            granted = 1 if is_mand else (1 if user_perms.get(pkey, bool(def_grant)) else 0)
             db.execute(
                 """INSERT INTO device_consent_records (
                     device_id, permission_key, display_name, description,
@@ -376,6 +380,28 @@ def revoke_device(device_id: str, reason: str = "Administrator revoked access"):
             (device_id, json.dumps({"reason": reason}), now)
         )
     return {"status": "REVOKED", "device_id": device_id, "reason": reason}
+
+
+@router.post("/devices/{device_id}/control")
+def control_device_monitoring(device_id: str, req: DeviceControlRequest):
+    """
+    Unified control endpoint used by Desktop Electron client and system automations.
+    Dispatches to pause, resume, disconnect, or revoke based on action string.
+    """
+    act = req.action.upper()
+    if act == "PAUSE":
+        return pause_device_monitoring(device_id)
+    elif act == "RESUME":
+        return resume_device_monitoring(device_id)
+    elif act == "DISCONNECT":
+        return disconnect_device(device_id)
+    elif act == "REVOKE":
+        return revoke_device(device_id, reason="Revoked via device control API")
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported control action '{req.action}'. Expected PAUSE, RESUME, DISCONNECT, or REVOKE."
+        )
 
 
 # ============================================================================

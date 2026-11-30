@@ -2,7 +2,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 
-from .core.config import CORS_ORIGINS
+from .core.config import CORS_ORIGINS, DOCS_ENABLED
 from .db.database import init_db
 from .api import (
     auth_routes,
@@ -25,15 +25,30 @@ from .api import (
     endpoint_routes,
     rea_routes,
     ai_routes,
-    globe_routes
+    globe_routes,
+    browser_routes,
+    gmail_routes,
+    file_explorer_routes,
+    orchestrator_routes,
+    productivity_routes,
+    knowledge_routes,
+    autonomous_routes,
+    defense_routes,
+    behavioral_ir_routes,
+    network_intel_routes,
+    multi_device_routes,
+    backup_routes
 )
 from .services.network_monitor import network_monitoring_service
+from .services.autonomous_manager import recover_autonomous_tasks_on_startup
 from .firewall.app_firewall import AppFirewallMiddleware
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Initialize database tables and seed baseline data
     init_db()
+    # Recover safe idempotent autonomous tasks after restart
+    recover_autonomous_tasks_on_startup()
     # Start continuous background network monitoring service
     network_monitoring_service.start_background_service()
     yield
@@ -44,12 +59,16 @@ app = FastAPI(
     title="AgentShield — AI Agent Security Platform",
     description="Who Controls the AI? — Zero-Trust Security Control Plane for Autonomous AI Agents.",
     version="1.0.0",
+    docs_url="/docs" if DOCS_ENABLED else None,
+    redoc_url="/redoc" if DOCS_ENABLED else None,
+    openapi_url="/openapi.json" if DOCS_ENABLED else None,
     lifespan=lifespan
 )
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
+    allow_origin_regex=r"^chrome-extension://.*$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -79,8 +98,21 @@ app.include_router(endpoint_routes.router)
 app.include_router(rea_routes.router)
 app.include_router(ai_routes.router)
 app.include_router(globe_routes.router)
+app.include_router(browser_routes.router)
+app.include_router(gmail_routes.router)
+app.include_router(file_explorer_routes.router)
+app.include_router(orchestrator_routes.router)
+app.include_router(productivity_routes.router)
+app.include_router(knowledge_routes.router)
+app.include_router(autonomous_routes.router)
+app.include_router(defense_routes.router)
+app.include_router(behavioral_ir_routes.router)
+app.include_router(network_intel_routes.router)
+app.include_router(multi_device_routes.router)
+app.include_router(backup_routes.router)
 
-@app.api_route("/", methods=["GET", "HEAD"], tags=["Health & Status"])
+@app.get("/", tags=["Health & Status"])
+@app.head("/", include_in_schema=False)
 def root_endpoint():
     """Root endpoint: lightweight health confirmation for load balancers, scanners, and monitors."""
     return {
@@ -91,7 +123,8 @@ def root_endpoint():
         "zero_trust": "ENFORCING"
     }
 
-@app.api_route("/health", methods=["GET", "HEAD"], tags=["Health & Status"])
+@app.get("/health", tags=["Health & Status"])
+@app.head("/health", include_in_schema=False)
 def health_check():
     """Lightweight zero-dependency health check that never initiates background scans."""
     return {

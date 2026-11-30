@@ -11,6 +11,9 @@ if (BASE_DIR / ".env").exists():
 elif (BASE_DIR.parent / ".env").exists():
     load_dotenv(BASE_DIR.parent / ".env", override=False)
 
+ENVIRONMENT = os.getenv("ENVIRONMENT", "development").lower()
+DOCS_ENABLED = os.getenv("DOCS_ENABLED", "true" if ENVIRONMENT != "production" else "false").lower() in ("true", "1", "yes")
+
 JWT_SECRET = os.getenv("AGENTSHIELD_JWT_SECRET", "agentshield-super-secure-production-secret-key-32bytes-min")
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "1440"))
@@ -62,4 +65,33 @@ OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "meta-llama/llama-3.3-70b-instr
 # Legacy / Optional Cloud AI Providers
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
+
+# Google OAuth 2.0 & Gmail API Configuration
+GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")
+GOOGLE_CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET", "")
+GOOGLE_REDIRECT_URI = os.getenv("GOOGLE_REDIRECT_URI", "http://127.0.0.1:8000/api/gmail/oauth/callback")
+GMAIL_OAUTH_SCOPES = [
+    "https://www.googleapis.com/auth/gmail.readonly",
+    "https://www.googleapis.com/auth/gmail.compose",
+    "https://www.googleapis.com/auth/gmail.modify",
+    "https://www.googleapis.com/auth/userinfo.email"
+]
+
+# Stage 13: Calendar OAuth 2.0 Configuration (Google Calendar & Microsoft Outlook)
+GOOGLE_CALENDAR_REDIRECT_URI = os.getenv("GOOGLE_CALENDAR_REDIRECT_URI", "http://127.0.0.1:8000/api/productivity/calendar/oauth/google/callback")
+GOOGLE_CALENDAR_SCOPES = [
+    "https://www.googleapis.com/auth/calendar.readonly",
+    "https://www.googleapis.com/auth/calendar.events",
+    "https://www.googleapis.com/auth/userinfo.email"
+]
+
+MICROSOFT_CLIENT_ID = os.getenv("MICROSOFT_CLIENT_ID", "")
+MICROSOFT_CLIENT_SECRET = os.getenv("MICROSOFT_CLIENT_SECRET", "")
+MICROSOFT_REDIRECT_URI = os.getenv("MICROSOFT_REDIRECT_URI", "http://127.0.0.1:8000/api/productivity/calendar/oauth/outlook/callback")
+OUTLOOK_OAUTH_SCOPES = [
+    "Calendars.ReadWrite",
+    "User.Read",
+    "offline_access"
+]
+
 

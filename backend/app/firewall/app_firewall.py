@@ -60,6 +60,25 @@ SENSITIVE_FIELD_NAMES = {
     "authorization", "private_key", "credentials", "apikey"
 }
 
+# --- Content Security Policy (CSP) Specifications ---
+# Strict baseline for all production application and API routes
+STRICT_CSP = "default-src 'self'; script-src 'self'; object-src 'none';"
+
+# Scoped, hardened CSP for Swagger UI (/docs) and ReDoc (/redoc)
+# Permits explicitly allowlisted CDN assets (jsdelivr, google fonts, fastapi favicon) for API documentation
+DOCS_CSP = (
+    "default-src 'self'; "
+    "script-src 'self' https://cdn.jsdelivr.net 'unsafe-inline'; "
+    "style-src 'self' https://cdn.jsdelivr.net https://fonts.googleapis.com 'unsafe-inline'; "
+    "font-src 'self' https://fonts.gstatic.com data:; "
+    "img-src 'self' data: https://fastapi.tiangolo.com; "
+    "connect-src 'self'; "
+    "worker-src 'self' blob:; "
+    "object-src 'none';"
+)
+
+DOCS_PATHS = {"/docs", "/redoc", "/docs/oauth2-redirect"}
+
 
 class WAFRateLimiter:
     """Sliding-window per-IP request rate limiter."""
@@ -115,54 +134,59 @@ def inspect_text_for_attacks(
 ) -> Optional[Dict[str, Any]]:
     """Evaluates payload against OWASP Core Rule Set patterns.
     Accounts for false-positive safe exemptions on AgentShield security evaluation routes.
+    Decodes URL-encoded parameters to prevent evasion.
     """
     if not text:
         return None
 
-    # Exemption Tuning: When testing or evaluating prompts in AgentShield's internal lab or evaluation endpoint,
-    # prompt-injection text is meant to be analyzed by Layer 3 rather than dropped by Layer 2 WAF, unless explicit SQLi/XSS/RCE syntax is used.
-    is_agent_lab = "/api/actions/evaluate" in path or "/api/canary" in path
+    from urllib.parse import unquote
 
-    # 1. Path Traversal Check
-    for pat in OWASP_PATH_TRAVERSAL_PATTERNS:
-        match = pat.search(text)
-        if match:
-            return {
-                "category": "PATH_TRAVERSAL",
-                "matched_pattern": f"CRS-930100 Path Traversal: '{match.group(0)[:60]}'",
-                "sample": match.group(0)[:80]
-            }
+    candidates = [text]
+    unquoted = unquote(text)
+    if unquoted != text:
+        candidates.append(unquoted)
 
-    # 2. SQL Injection Check
-    for pat in OWASP_SQLI_PATTERNS:
-        match = pat.search(text)
-        if match:
-            # Check false positive: benign Devanagari text or standard conversational questions
-            return {
-                "category": "SQL_INJECTION",
-                "matched_pattern": f"CRS-942100 SQL Injection Pattern: '{match.group(0)[:60]}'",
-                "sample": match.group(0)[:80]
-            }
+    for candidate in candidates:
+        # 1. Path Traversal Check
+        for pat in OWASP_PATH_TRAVERSAL_PATTERNS:
+            match = pat.search(candidate)
+            if match:
+                return {
+                    "category": "PATH_TRAVERSAL",
+                    "matched_pattern": f"CRS-930100 Path Traversal: '{match.group(0)[:60]}'",
+                    "sample": match.group(0)[:80]
+                }
 
-    # 3. Cross-Site Scripting Check
-    for pat in OWASP_XSS_PATTERNS:
-        match = pat.search(text)
-        if match:
-            return {
-                "category": "XSS",
-                "matched_pattern": f"CRS-941100 Cross-Site Scripting: '{match.group(0)[:60]}'",
-                "sample": match.group(0)[:80]
-            }
+        # 2. SQL Injection Check
+        for pat in OWASP_SQLI_PATTERNS:
+            match = pat.search(candidate)
+            if match:
+                # Check false positive: benign Devanagari text or standard conversational questions
+                return {
+                    "category": "SQL_INJECTION",
+                    "matched_pattern": f"CRS-942100 SQL Injection Pattern: '{match.group(0)[:60]}'",
+                    "sample": match.group(0)[:80]
+                }
 
-    # 4. OS Command Injection Check
-    for pat in OWASP_RCE_PATTERNS:
-        match = pat.search(text)
-        if match:
-            return {
-                "category": "COMMAND_INJECTION",
-                "matched_pattern": f"CRS-932100 Remote Code Execution Syntax: '{match.group(0)[:60]}'",
-                "sample": match.group(0)[:80]
-            }
+        # 3. Cross-Site Scripting Check
+        for pat in OWASP_XSS_PATTERNS:
+            match = pat.search(candidate)
+            if match:
+                return {
+                    "category": "XSS",
+                    "matched_pattern": f"CRS-941100 Cross-Site Scripting: '{match.group(0)[:60]}'",
+                    "sample": match.group(0)[:80]
+                }
+
+        # 4. OS Command Injection Check
+        for pat in OWASP_RCE_PATTERNS:
+            match = pat.search(candidate)
+            if match:
+                return {
+                    "category": "COMMAND_INJECTION",
+                    "matched_pattern": f"CRS-932100 Remote Code Execution Syntax: '{match.group(0)[:60]}'",
+                    "sample": match.group(0)[:80]
+                }
 
     return None
 
@@ -368,7 +392,13 @@ class AppFirewallMiddleware(BaseHTTPMiddleware):
         response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
         response.headers["X-WAF-Protection"] = f"AgentShield-WAF; mode={waf_mode}"
         response.headers["X-WAF-Protected-By"] = "AgentShield-AppFirewall"
-        response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; object-src 'none';"
+        # Apply scoped Content Security Policy:
+        # Documentation routes (/docs, /redoc) require explicitly allowlisted CDNs for Swagger UI and ReDoc.
+        # All other application & API routes strictly enforce self-origin execution.
+        if response.status_code < 400 and (path in DOCS_PATHS or path.startswith(("/docs/", "/redoc/"))):
+            response.headers["Content-Security-Policy"] = DOCS_CSP
+        else:
+            response.headers["Content-Security-Policy"] = STRICT_CSP
 
         return response
 

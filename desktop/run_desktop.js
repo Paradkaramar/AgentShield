@@ -9,7 +9,7 @@ const http = require('http');
 
 console.log('=======================================================');
 console.log('  AMOJA AI Windows Personal Assistant & AgentShield SOC');
-console.log('  Version: 1.2.0 | Architecture: ' + os.arch() + ' | Platform: ' + process.platform);
+console.log('  Version: 1.0.0 | Architecture: ' + os.arch() + ' | Platform: ' + process.platform);
 console.log('=======================================================');
 
 // Check if Electron is installed locally or globally

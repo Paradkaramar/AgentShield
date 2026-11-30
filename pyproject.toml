@@ -1,0 +1,10 @@
+[tool.pyrefly]
+search-path = ["backend"]
+site-package-path = ["backend/.venv/Lib/site-packages"]
+python-interpreter-path = "backend/.venv/Scripts/python.exe"
+
+[tool.pyright]
+include = ["backend", "scripts"]
+extraPaths = ["backend"]
+venvPath = "backend"
+venv = ".venv"

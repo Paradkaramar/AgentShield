@@ -66,7 +66,7 @@ def detect_language(text: str, requested_lang: JarvisLanguage, session_lang: Opt
 
 def match_command_intent(
     user_prompt: str,
-    context: Optional[JarvisSecurityContext],
+    context: Optional[JarvisSecurityContext] = None,
     session_context: Optional[Dict[str, Any]] = None
 ) -> Tuple[Optional[str], Dict[str, Any], Optional[str]]:
     """Analyzes natural language and voice commands across English, Hindi, Marathi, and Hinglish with contextual follow-up awareness."""
@@ -191,12 +191,12 @@ def match_command_intent(
     if any(phrase in p for phrase in ["compare these two agents", "compare agents", "agent comparison"]):
         return "list_agents", {"status": "ALL", "min_risk": 0}, "Agents"
 
-    # Sensitive action: Suspend or Kill Agent
-    kill_match = re.search(r"(?:suspend|kill|quarantine|freeze|roko|block)\s+(?:agent\s+)?([a-zA-Z0-9_-]+)", p)
+    # Sensitive action: Suspend or Kill Agent (including emergency kill switch)
+    kill_match = re.search(r"(?:(?:activate\s+)?(?:emergency\s+)?kill[\s_-]*switch(?:\s+for)?|suspend|kill|quarantine|freeze|roko|block)\s+(?:agent\s+)?([a-zA-Z0-9_-]+)", p)
     if kill_match:
         target_name = kill_match.group(1).strip()
         # Disallow trivial keywords
-        if target_name not in {"the", "an", "all", "this", "it"}:
+        if target_name not in {"the", "an", "all", "this", "it", "switch"}:
             return "prepare_kill_switch", {"agent_id": target_name, "reason": f"Voice/text command: '{user_prompt}'"}, "Agents"
 
     # --- Personal Assistant & Productivity Commands ---
@@ -275,11 +275,220 @@ def match_command_intent(
         "reverse engineering": "Reverse Engineering",
         "forensic": "Forensic Dossiers",
         "audit": "Cryptographic Audit",
-        "settings": "Settings & RBAC"
+        "settings": "Settings & RBAC",
+        "gmail": "Gmail Agent",
+        "email": "Gmail Agent"
     }
     for kw, page in nav_map.items():
         if f"go to {kw}" in p or f"open {kw}" in p or f"navigate to {kw}" in p:
             return "navigate_frontend", {"target_page": page}, page
+
+    # 7. Chrome Browser Agent Commands
+    if any(phrase in p for phrase in [
+        "active tab", "current tab", "what tab is open", "what am i looking at",
+        "chrome status", "chrome tab", "browser tab", "browser check karo", "chrome mein kya open hai"
+    ]):
+        return "browser_get_active_tab", {}, "Endpoint Security"
+
+    if any(phrase in p for phrase in [
+        "summarize this page", "summarize the page", "summarize current page", "summarize tab",
+        "summarize article", "page summary", "is page ka summary", "is article ko explain karo",
+        "summarize active tab", "summarize webpage", "webpage summary"
+    ]):
+        return "browser_summarize_active_tab", {}, "Endpoint Security"
+
+    if any(phrase in p for phrase in [
+        "read page", "read current page", "read webpage", "page padho", "page text extract",
+        "extract page text", "extract page content", "read this article"
+    ]):
+        return "browser_read_page_content", {"max_length": 8000}, "Endpoint Security"
+
+    if any(phrase in p for phrase in [
+        "take screenshot in browser", "browser screenshot", "capture viewport",
+        "chrome screenshot", "screenshot of tab", "tab ka screenshot lo"
+    ]):
+        return "browser_capture_screenshot", {}, "Approvals"
+
+    if any(phrase in p for phrase in [
+        "close browser tab", "close active tab", "close this tab", "tab band karo"
+    ]):
+        return "browser_close_tab", {}, "Approvals"
+
+    # 8. Gmail AI Agent Commands
+    # Summary of unread / recent emails
+    if any(phrase in p for phrase in [
+        "summarize my unread emails", "summarize unread emails", "summarize my emails", "summarize emails",
+        "email summary", "unread email summary", "emails summarize karo", "inbox summary",
+        "email cha saransh", "emails cha summary dya", "meri emails summarize karo"
+    ]):
+        return "gmail_summarize_emails", {"max_emails": 5}, "Gmail Security"
+
+    # Detect phishing or suspicious emails
+    if any(phrase in p for phrase in [
+        "phishing email", "phishing emails", "identify suspicious emails", "suspicious emails",
+        "email threats", "scan emails for phishing", "check phishing in email", "khatarnak emails",
+        "phishing emails dikhao", "suspicious mail", "fraud email", "dhokhadhadi emails"
+    ]):
+        return "gmail_detect_phishing", {"min_risk": 40}, "Gmail Security"
+
+    # Search emails with invoice or financial requests
+    if any(phrase in p for phrase in [
+        "emails containing invoices", "emails with invoice", "find invoices", "invoice emails",
+        "bill emails", "find invoice", "invoice wale emails", "bills show karo", "invoice dikhao"
+    ]):
+        return "gmail_search_emails", {"has_invoice": True}, "Gmail Security"
+
+    # Search emails from specific query or sender
+    if any(phrase in p for phrase in [
+        "search emails", "find emails", "emails dhundo", "emails search karo", "emails from"
+    ]):
+        match = re.search(r"(?:emails? (?:from|about|with|for)|dhundo|search)\s+([a-zA-Z0-9@._ -]+)", p)
+        term = match.group(1).strip() if match else ""
+        return "gmail_search_emails", {"query": term}, "Gmail Security"
+
+    # Read unread emails / check inbox
+    if any(phrase in p for phrase in [
+        "unread emails", "check unread emails", "show unread emails", "unread mails",
+        "unread email check karo", "unread emails dakva", "inbox unread"
+    ]):
+        return "gmail_list_inbox", {"unread_only": True, "limit": 10}, "Gmail Security"
+
+    # General Gmail status or inbox view
+    if any(phrase in p for phrase in [
+        "check gmail", "gmail status", "my emails", "open gmail", "check my inbox",
+        "inbox check karo", "gmail check karo", "inbox dikhao", "show my emails", "inbox mails"
+    ]):
+        return "gmail_list_inbox", {"unread_only": False, "limit": 10}, "Gmail Security"
+
+    # Draft reply to email
+    if any(phrase in p for phrase in [
+        "draft a reply", "draft reply", "reply to this email", "email ka draft banao",
+        "draft email", "reply draft karo", "email reply tayar kara"
+    ]):
+        return "gmail_draft_reply", {
+            "recipient": "billing@cloudcorp-saas.com",
+            "subject": "Re: Monthly Cloud Infrastructure Invoice #INV-2026-8841",
+            "body": "Thank you for sending the invoice. Our team has verified the line items and scheduled payment."
+        }, "Gmail Security"
+
+    # Send email (approval-gated)
+    if any(phrase in p for phrase in [
+        "send email", "email send karo", "send this email", "mail bhejo", "email pathva"
+    ]):
+        return "gmail_send_email", {
+            "recipient": "operator@company.internal",
+            "subject": "AgentShield Incident Notification",
+            "body": "Incident notification report generated by AMOJA AI."
+        }, "Approvals"
+
+    # 9. Windows File Explorer AI Agent Commands
+    # A. Duplicate Files (evaluated before generic search)
+    if any(phrase in p for phrase in [
+        "find duplicate files", "find duplicates", "duplicate files", "check duplicates", "detect duplicates",
+        "duplicate files search karo", "duplicate files dhundo", "duplicate file check karo", "duplicates search karo",
+        "डुप्लिकेट फाइलें खोजो", "duplicate फाइलें ढूंढो", "डुप्लिकेट फाइल", "डुप्लिकेट फाइल्स",
+        "डुप्लिकेट फाईल शोध", "duplicate फाईल शोध", "डुप्लिकेट फाइल्स तपासा"
+    ]):
+        return "file_explorer_find_duplicates", {"min_size_bytes": 1}, "File Explorer"
+
+    # B. Search Files
+    if "duplicate" not in p and "डुप्लिकेट" not in p and any(phrase in p for phrase in [
+        "pdf files in my documents", "pdf files", "find all pdf files", "search files",
+        "find files", "search documents", "search for files",
+        "pdf files find karo", "files search karo", "file dhundo", "files dhundo",
+        "documents folder mein pdf", "documents mein pdf",
+        "pdf फाइलें खोजो", "फाइलें खोजो", "फाइल ढूंढो", "documents में pdf",
+        "pdf फाइल शोध", "फाइल शोधा", "फाईल्स शोधा", "documents मधील pdf", "फाईल शोध"
+    ]):
+        ext = ""
+        if "pdf" in p:
+            ext = ".pdf"
+        elif "csv" in p:
+            ext = ".csv"
+        elif "docx" in p or "word" in p:
+            ext = ".docx"
+        elif "xlsx" in p or "excel" in p:
+            ext = ".xlsx"
+        elif "txt" in p:
+            ext = ".txt"
+
+        clean_q = re.sub(r"(?:find|search|dhundo|shodh|khojo|all|files?|folder|mein|madhil|in|my|mere|majhya|मझया|मेरे|माझ्या|मधील|फाइलें|फाइल|फाईल)\b", "", p, flags=re.IGNORECASE).strip()
+        clean_q = re.sub(r"\s+", " ", clean_q)
+        return "file_explorer_search_files", {"query": clean_q, "extension": ext, "limit": 20}, "File Explorer"
+
+    # C. Summarize Document
+    if any(phrase in p for phrase in [
+        "summarize my project report", "summarize document", "summarize report", "summarize this file", "summarize file", "document summary", "summarize this document",
+        "document ka summary bana do", "is document ka summary", "report summarize karo", "file summarize karo", "document ka summary", "saransh bana do",
+        "डॉक्यूमेंट का सारांश बनाओ", "डॉक्यूमेंट का सारांश", "फाइल का सारांश", "सारांश बनाओ",
+        "या फाइलचा सारांश तयार कर", "या फाईलचा सारांश तयार कर", "डॉक्युमेंटचा सारांश", "प्रकल्प अहवालाचा सारांश"
+    ]):
+        return "file_explorer_summarize_document", {"file_path": "project_report.docx", "max_chars": 50000}, "File Explorer"
+
+    # D. File Security / Malware Scan / SHA-256
+    if any(phrase in p for phrase in [
+        "calculate the sha-256", "calculate sha256", "sha-256 hash", "sha 256 hash", "scan this file for malware", "scan file for malware", "malware scan", "file security scan", "scan file security", "scan file for security", "scan this file",
+        "file ka malware scan karo", "is file ka malware scan karo", "malware scan karo", "sha-256 hash nikalo", "file check karo malware", "security scan karo",
+        "फाइल को malware के लिए scan करो", "इस फाइल को malware के लिए scan करो", "malware के लिए scan করো", "फाइल का sha-256", "मैलवेयर स्कैन करो",
+        "या फाइलमध्ये malware आहे का तपास", "या फाईलमध्ये malware आहे का तपास", "sha-256 हॅश काढा", "फाईल स्कॅन करा"
+    ]):
+        return "file_explorer_scan_file_security", {"file_path": "sample.exe"}, "File Explorer"
+
+    # E. Read Document
+    if any(phrase in p for phrase in [
+        "read this document", "read document", "read file", "read the document", "extract text from document",
+        "document padho", "file padho", "document read karo", "file read karo", "read karo", "ko read karo", "ko padho",
+        "डॉक्यूमेंट को पढ़ो", "फाइल पढ़ो", "डॉक्यूमेंट पढ़ो",
+        "ही फाईल वाचा", "ही फाइल वाचा", "डॉक्युमेंट वाचा", "फाईल वाचा", "फाइल वाचा"
+    ]):
+        return "file_explorer_read_document", {"file_path": "sample.txt"}, "File Explorer"
+
+    # F. Organize Folder
+    if any(phrase in p for phrase in [
+        "suggest how to organize my downloads folder", "organize my downloads folder", "organize downloads folder", "organize folder", "suggest how to organize", "organize my folder",
+        "downloads folder organize karne ka suggestion do", "downloads folder organize", "folder organize karne ka suggestion", "folder organize karo", "downloads organize karo",
+        "downloads फोल्डर व्यवस्थित करने का सुझाव दो", "downloads फोल्डर organize", "फोल्डर व्यवस्थित करो",
+        "downloads फोल्डर कसे व्यवस्थापित करावे ते सुचवा", "downloads फोल्डर organize", "फोल्डर व्यवस्थापित करा"
+    ]):
+        return "file_explorer_organize_folder", {"folder_path": "Downloads", "create_approval_request": False}, "File Explorer"
+
+    # G. Manage Permissions / Authorized Folders
+    if any(phrase in p for phrase in [
+        "show my authorized folders", "show authorized folders", "list authorized folders", "which folders are authorized", "authorized folders", "permitted folders", "folder permissions", "folder permission", "check folder permissions",
+        "mere authorized folders dikhao", "authorized folders dikhao", "kaunse folders authorized hain", "folder permissions dikhao", "folder permissions check karo", "folder permissions check",
+        "मेरे अधिकृत फोल्डर दिखाओ", "authorized फोल्डर दिखाओ", "अधिकृत फोल्डर दिखाओ", "फोल्डर परमिशन दिखाओ", "फोल्डर परमिशन चेक करो",
+        "माझे अधिकृत फोल्डर दाखवा", "अधिकृत फोल्डर दाखवा", "कोणते फोल्डर अधिकृत आहेत", "फोल्डर परवानग्या दाखवा"
+    ]):
+        return "file_explorer_manage_folder_permission", {"action": "list"}, "File Explorer"
+
+    # 10. Central Agent Orchestrator Commands
+    # A. List Orchestrator Agents
+    if any(phrase in p for phrase in [
+        "list orchestrator agents", "show orchestrator agents", "show specialized agents", "available agents", "agent fleet",
+        "specialized agents dikhao", "orchestrator agents", "agents list karo", "all agents status", "list all agents",
+        "सारे एजेंट्स दिखाओ", "ऑर्केस्ट्रेटर एजेंट्स", "विशेष एजेंट्स", "एजेंट फ्लीट दिखाओ",
+        "सर्व एजंट्स दाखवा", "विशेष एजंट्स", "ऑर्केस्ट्रेटर एजंट्स", "एजंट फ्लीट दाखवा"
+    ]):
+        return "orchestrator_list_agents", {}, "Agent Orchestrator"
+
+    # B. Orchestrate Task / Multi-Agent Workflow
+    if any(phrase in p for phrase in [
+        "orchestrate security audit", "orchestrate task", "run multi agent task", "start orchestrator task",
+        "create security plan", "run laptop security audit", "plan security audit", "multi-agent security audit",
+        "audit my laptop security", "orchestrate multi-agent workflow", "orchestrate a security audit",
+        "laptop security audit karo", "orchestrator task chalao", "security audit plan karo", "multi agent task run karo",
+        "task orchestrate karo", "security audit run karo", "multi-agent task chalao",
+        "लैपटॉप सुरक्षा ऑडिट करो", "मल्टी-एजेंट सुरक्षा ऑडिट", "टास्क ऑर्केस्ट्रेट करो", "सिक्योरिटी ऑडिट प्लान करो", "ऑर्केस्ट्रेटर टास्क चलाओ",
+        "लॅपटॉप सुरक्षा ऑडिट करा", "मल्टी-एजंट सुरक्षा तपासणी", "टास्क ऑर्केस्ट्रेट करा", "सुरक्षा ऑडिट सुरू करा", "ऑर्केस्ट्रेटर टास्क चालवा"
+    ]):
+        obj = "Perform complete laptop security audit"
+        if "email" in p or "gmail" in p or "ईमेल" in p:
+            obj = "Perform email security triage and phishing investigation"
+        elif "document" in p or "file" in p or "दस्तऐवज" in p or "दस्तावेज़" in p or "फाइल" in p or "फाईल" in p:
+            obj = "Scan authorized files and analyze document security threats"
+        elif "network" in p or "नेटवर्क" in p:
+            obj = "Conduct complete network vulnerability scan and anomalous port check"
+        return "orchestrator_create_task", {"objective": obj, "auto_execute": True}, "Agent Orchestrator"
 
     return None, {}, None
 
@@ -1524,6 +1733,970 @@ def synthesize_response_nlp(
         speech = f"Multi-step task {status.lower().replace('_', ' ')}. Completed {len(steps)} actions."
         return text, speech
 
+    # --- Chrome Browser Agent Tool Response Synthesis ---
+
+    if tool_name == "browser_get_active_tab":
+        res = tool_result_data
+        if not res.get("connected"):
+            msg = res.get("message", "Chrome extension is not connected.")
+            text = f"🌐 **Chrome Browser Agent Status:** ⚠️ Disconnected\n\n{msg}"
+            speech = "Chrome Browser Agent is not connected. Please ensure the extension is active."
+            return text, speech
+
+        title = res.get("title", "Untitled")
+        url = res.get("url", "")
+        domain = res.get("domain", "")
+        incognito = " (Incognito)" if res.get("is_incognito") else ""
+
+        if lang == "mr":
+            text = f"🌐 **सक्रिय क्रोम टॅब (Active Chrome Tab):**\n\n- **शीर्षक:** `{title}`\n- **डोमेन:** `{domain}`\n- **URL:** `{url}`{incognito}\n- **एजंट स्थिती:** कनेक्टेड"
+            speech = f"सध्या क्रोममध्ये {title} टॅब उघडला आहे."
+        elif lang == "hi":
+            text = f"🌐 **सक्रिय क्रोम टैब (Active Chrome Tab):**\n\n- **शीर्षक:** `{title}`\n- **डोमेन:** `{domain}`\n- **URL:** `{url}`{incognito}\n- **एजेंट स्थिति:** सक्रिय एवं कनेक्टेड"
+            speech = f"वर्तमान में क्रोम में {title} टैब खुला हुआ है."
+        elif lang == "hinglish":
+            text = f"🌐 **Active Chrome Tab:**\n\n- **Title:** `{title}`\n- **Domain:** `{domain}`\n- **URL:** `{url}`{incognito}\n- **Status:** Connected"
+            speech = f"Aapke Chrome mein currently {title} tab open hai."
+        else:
+            text = f"🌐 **Active Chrome Browser Tab:**\n\n- **Title:** `{title}`\n- **Domain:** `{domain}`\n- **URL:** `{url}`{incognito}\n- **Status:** Connected to AgentShield"
+            speech = f"The active Chrome tab is {title} on {domain}."
+        return text, speech
+
+    if tool_name == "browser_summarize_active_tab":
+        res = tool_result_data
+        if res.get("status") != "SUCCESS":
+            msg = res.get("message", "Could not summarize active tab.")
+            return f"❌ **Webpage Summary:** {msg}", "Unable to summarize the current webpage."
+
+        title = res.get("title", "Webpage")
+        domain = res.get("domain", "")
+        url = res.get("url", "")
+        summary = res.get("summary", "")
+        takeaways = res.get("key_takeaways", [])
+        tk_str = "\n".join([f"- {t}" for t in takeaways[:4]])
+
+        if lang == "mr":
+            text = f"📑 **वेबपृष्ठ सारांश (Webpage Summary - {domain}):**\n\n**शीर्षक:** `{title}`\n\n**महत्त्वाचे मुद्दे:**\n{tk_str}\n\n**सारांश:** {summary}"
+            speech = f"मी {title} पृष्ठाचा सारांश तयार केला आहे."
+        elif lang == "hi":
+            text = f"📑 **वेबपेज सारांश (Webpage Summary - {domain}):**\n\n**शीर्षक:** `{title}`\n\n**प्रमुख बिंदु:**\n{tk_str}\n\n**विस्तृत सारांश:** {summary}"
+            speech = f"मैंने {title} पेज का सारांश तैयार कर लिया है."
+        elif lang == "hinglish":
+            text = f"📑 **Webpage Summary ({domain}):**\n\n**Title:** `{title}`\n\n**Key Takeaways:**\n{tk_str}\n\n**Summary:** {summary}"
+            speech = f"Maine current active webpage {title} ka summary extract kar liya hai."
+        else:
+            text = f"📑 **Active Webpage Summary — {domain}:**\n\n**Title:** `{title}`\n**URL:** `{url}`\n\n**Key Takeaways:**\n{tk_str}\n\n**Synthesis:** {summary}"
+            speech = f"Summary generated for {title}. Found {len(takeaways)} key observations on the page."
+        return text, speech
+
+    if tool_name == "browser_read_page_content":
+        res = tool_result_data
+        if res.get("status") not in ("SUCCESS", "CACHED"):
+            msg = res.get("message", "Webpage content not available.")
+            return f"🌐 **Webpage Content:** {msg}", "Page reading request has been dispatched to Chrome."
+
+        title = res.get("title", "Webpage")
+        domain = res.get("domain", "")
+        text_content = res.get("text", "")
+        preview = text_content[:400] + ("..." if len(text_content) > 400 else "")
+
+        text = f"📄 **Sanitized Webpage Content ({domain}):**\n\n- **Title:** `{title}`\n- **Characters Read:** {res.get('length', 0)}\n\n**Extracted Content Preview:**\n> {preview}"
+        speech = f"Extracted {res.get('length', 0)} characters from {title}."
+        return text, speech
+
+    if tool_name == "browser_navigate":
+        res = tool_result_data
+        if res.get("error"):
+            return f"❌ **Navigation Error:** {res['error']}", "Could not navigate to requested destination."
+        target_url = res.get("target_url", "")
+        text = f"🌐 **Browser Navigation Dispatched:** `{target_url}`\n\nAction UUID: `{res.get('action_uuid')}`"
+        speech = f"Navigation to {target_url} dispatched to Chrome."
+        return text, speech
+
+    if tool_name == "browser_capture_screenshot":
+        res = tool_result_data
+        appr_id = res.get("approval_id")
+        text = f"📸 **Viewport Screenshot Request:**\n\n⚠️ **Human Approval Required (Approval #{appr_id}):** {res.get('message')}\n\nPlease approve in the AgentShield Approvals dashboard or Chrome extension popup."
+        speech = "Screenshot capture requires your explicit authorization. Please approve the request on screen."
+        return text, speech
+
+    if tool_name == "browser_close_tab":
+        res = tool_result_data
+        appr_id = res.get("approval_id")
+        text = f"🛑 **Close Tab Request:**\n\n⚠️ **Human Approval Required (Approval #{appr_id}):** {res.get('message')}"
+        speech = "Closing the active tab requires your approval."
+        return text, speech
+
+    # --- Gmail AI Agent Tool Response Synthesis ---
+
+    if tool_name == "gmail_get_status":
+        res = tool_result_data
+        if not res.get("connected"):
+            text = "📬 **Gmail AI Agent Status:** ⚠️ Disconnected\n\nNo Google account is currently linked. Use the Gmail dashboard to authorize with Google OAuth 2.0."
+            speech = "Gmail account is not connected. Please authorize your Google account in AgentShield."
+            return text, speech
+
+        email_addr = res.get("email_address", "")
+        unread = res.get("unread_count", 0)
+        threats = res.get("threat_count", 0)
+        total = res.get("total_cached", 0)
+
+        if lang == "mr":
+            text = f"📬 **Gmail एजंट स्थिती (Gmail Status):**\n\n- **ईमेल:** `{email_addr}`\n- **एकूण मेल्स:** {total}\n- **न वाचलेले (Unread):** {unread}\n- **संशयित धोके (Phishing):** {threats}\n- **स्थिती:** सुरक्षितपणे जोडलेले"
+            speech = f"तुमचे Gmail खाते {email_addr} जोडलेले आहे. {unread} न वाचलेले मेल्स आणि {threats} संभाव्य धोके आढळले आहेत."
+        elif lang == "hi":
+            text = f"📬 **Gmail एजेंट स्थिति (Gmail Status):**\n\n- **ईमेल:** `{email_addr}`\n- **कुल मेल्स:** {total}\n- **अपठित (Unread):** {unread}\n- **संदिग्ध खतरे (Phishing):** {threats}\n- **स्थिति:** सुरक्षित रूप से कनेक्टेड"
+            speech = f"आपका Gmail खाता {email_addr} कनेक्टेड है. {unread} अपठित मेल्स और {threats} संदिग्ध खतरे हैं."
+        elif lang == "hinglish":
+            text = f"📬 **Gmail Agent Status:**\n\n- **Account:** `{email_addr}`\n- **Total Cached:** {total}\n- **Unread Emails:** {unread}\n- **Phishing Threats:** {threats}\n- **OAuth Status:** Connected"
+            speech = f"Aapka Gmail account {email_addr} connected hai. {unread} unread emails aur {threats} potential threats detected hain."
+        else:
+            text = f"📬 **Gmail AI Agent Status:**\n\n- **Account:** `{email_addr}`\n- **Total Emails:** {total}\n- **Unread Count:** {unread}\n- **Phishing Threats:** {threats}\n- **Zero-Trust Enforcement:** Active"
+            speech = f"Gmail account {email_addr} is connected with {unread} unread emails and {threats} detected threats."
+        return text, speech
+
+    if tool_name == "gmail_list_inbox":
+        res = tool_result_data
+        if not res.get("emails"):
+            return "📬 **Gmail Inbox:** Your inbox is currently clean or no matching emails were found.", "Your inbox has no matching emails."
+
+        emails = res.get("emails", [])
+        lines = []
+        for em in emails[:6]:
+            tag = "🔴 [UNREAD]" if em.get("is_unread") else "⚪"
+            prio = f"`[{em.get('priority', '').upper()}]`" if em.get("priority") else ""
+            threat = "⚠️ `[PHISHING]`" if em.get("phishing_verdict") in ("SUSPICIOUS", "PHISHING") else ""
+            lines.append(f"{tag} {prio} {threat} **{em.get('sender_name')}**: {em.get('subject')}\n  > *{em.get('snippet', '')[:90]}...*")
+
+        list_md = "\n\n".join(lines)
+        if lang == "mr":
+            text = f"📬 **इनबॉक्समधील ईमेल (Gmail Inbox):**\n\n{list_md}"
+            speech = f"मी तुमच्या इनबॉक्समधील {len(emails)} ईमेल तपासले आहेत."
+        elif lang == "hi":
+            text = f"📬 **इनबॉक्स ईमेल सूची (Gmail Inbox):**\n\n{list_md}"
+            speech = f"मैंने आपके इनबॉक्स के {len(emails)} ईमेल फेच कर लिए हैं."
+        elif lang == "hinglish":
+            text = f"📬 **Gmail Inbox List:**\n\n{list_md}"
+            speech = f"Maine aapke Gmail inbox ke {len(emails)} emails list kar diye hain."
+        else:
+            text = f"📬 **Gmail Inbox ({res.get('account_email', '')}):**\n\n{list_md}"
+            speech = f"Retrieved {len(emails)} messages from your Gmail inbox."
+        return text, speech
+
+    if tool_name == "gmail_read_email":
+        res = tool_result_data
+        if res.get("status") != "SUCCESS":
+            return f"❌ **Email Read Error:** {res.get('message', 'Email not found.')}", "Could not read the requested email."
+
+        em = res.get("email", {})
+        sender = em.get("sender", "")
+        subject = em.get("subject", "")
+        date = em.get("internal_date", "")
+        body = em.get("body_text", "")[:450]
+        verdict = em.get("phishing_verdict", "SAFE")
+        score = em.get("phishing_risk_score", 0)
+        summary = em.get("ai_summary", "")
+
+        text = (
+            f"📧 **Email Details:**\n\n"
+            f"- **Subject:** `{subject}`\n"
+            f"- **From:** `{sender}`\n"
+            f"- **Date:** `{date}`\n"
+            f"- **Security Verdict:** **{verdict}** (Risk Score: {score}/100)\n\n"
+            f"**AI Executive Summary:**\n{summary}\n\n"
+            f"**Body Content (Sanitized Preview):**\n> {body}..."
+        )
+        speech = f"Email from {em.get('sender_name', 'sender')} with subject {subject}. Security verdict is {verdict}."
+        return text, speech
+
+    if tool_name == "gmail_summarize_emails":
+        res = tool_result_data
+        summary = res.get("summary", "No unread emails to summarize.")
+        action_items = res.get("action_items", [])
+        act_str = "\n".join([f"- [ ] {a}" for a in action_items]) if action_items else "- All caught up! No urgent action items."
+
+        if lang == "mr":
+            text = f"📊 **Gmail ईमेल कार्यकारी सारांश (Executive Summary):**\n\n{summary}\n\n**कृती आवश्यक (Action Items):**\n{act_str}"
+            speech = "मी तुमच्या सर्व न वाचलेल्या ईमेलचा कार्यकारी सारांश आणि आवश्यक कृती तयार केल्या आहेत."
+        elif lang == "hi":
+            text = f"📊 **Gmail ईमेल कार्यकारी सारांश (Executive Summary):**\n\n{summary}\n\n**कार्रवाई योग्य कार्य (Action Items):**\n{act_str}"
+            speech = "मैंने आपके सभी अपठित ईमेल्स का सारांश और जरूरी एक्शन आइटम्स तैयार कर लिए हैं."
+        elif lang == "hinglish":
+            text = f"📊 **Gmail Inbox Executive Summary:**\n\n{summary}\n\n**Pending Action Items:**\n{act_str}"
+            speech = "Maine aapke inbox ke unread emails ka executive summary aur action items summarize kar diya hai."
+        else:
+            text = f"📊 **Gmail Inbox Executive Summary ({res.get('account_email', '')}):**\n\n{summary}\n\n**Recommended Action Items:**\n{act_str}"
+            speech = f"Summarized {res.get('analyzed_count', 0)} inbox emails with {len(action_items)} key action items identified."
+        return text, speech
+
+    if tool_name == "gmail_search_emails":
+        res = tool_result_data
+        emails = res.get("emails", [])
+        if not emails:
+            return f"🔍 **Gmail Search:** No emails matched your search query `{res.get('query', '')}`.", "No matching emails found in Gmail."
+
+        lines = [f"- **{e.get('sender_name')}** ({e.get('internal_date', '')[:10]}): *{e.get('subject')}*" for e in emails[:6]]
+        results_str = "\n".join(lines)
+        text = f"🔍 **Gmail Search Results ({len(emails)} matches):**\n\n{results_str}"
+        speech = f"Found {len(emails)} emails matching your query."
+        return text, speech
+
+    if tool_name == "gmail_detect_phishing":
+        res = tool_result_data
+        threats = res.get("threats", [])
+        if not threats:
+            text = "🛡️ **Phishing Security Scan:** ✅ Clean! No malicious or suspicious emails detected in your inbox."
+            speech = "Phishing scan completed. Your inbox is currently clean."
+            return text, speech
+
+        lines = []
+        for t in threats:
+            flags = ", ".join(t.get("phishing_flags", []))
+            lines.append(f"⚠️ **{t.get('sender')}** (Risk: {t.get('phishing_risk_score')}/100)\n  - **Subject:** {t.get('subject')}\n  - **Flags:** `{flags}`")
+        threat_md = "\n\n".join(lines)
+
+        text = f"🚨 **Phishing Threat Alert ({len(threats)} Threats Detected):**\n\n{threat_md}\n\n**Recommendation:** {res.get('recommendation')}"
+        speech = f"Warning: {len(threats)} suspicious or phishing emails detected in your inbox. Please review immediately."
+        return text, speech
+
+    if tool_name == "gmail_draft_reply":
+        res = tool_result_data
+        recipient = res.get("recipient", "")
+        subject = res.get("subject", "")
+        draft_id = res.get("draft_id", "")
+        text = f"📝 **Draft Reply Created in Gmail:**\n\n- **To:** `{recipient}`\n- **Subject:** `{subject}`\n- **Draft ID:** `{draft_id}`\n\nThe draft has been saved safely in your Gmail account without being sent."
+        speech = f"Draft reply to {recipient} has been created and saved in Gmail."
+        return text, speech
+
+    if tool_name == "gmail_send_email":
+        res = tool_result_data
+        appr_id = res.get("approval_id")
+        recipient = res.get("recipient")
+        text = f"✉️ **Outbound Email Dispatch Request:**\n\n⚠️ **Human Authorization Required (Ticket #{appr_id}):**\nSending outbound email to `{recipient}` requires explicit operator confirmation.\n\nPlease approve this action in the AgentShield Approvals dashboard."
+        speech = f"Sending email to {recipient} requires your explicit approval. Ticket #{appr_id} created."
+        return text, speech
+
+    # --- Windows File Explorer AI Agent Tool Responses ---
+    if tool_name == "file_explorer_search_files":
+        res = tool_result_data
+        matches = res.get("results", [])
+        total = res.get("total_matches", len(matches))
+        if not matches:
+            if lang == "mr":
+                text = "📁 **फाइल शोध (File Search):** दिलेल्या निकषांशी जुळणारी कोणतीही अधिकृत फाईल सापडली नाही."
+                speech = "कोणतीही जुळणारी फाईल सापडली नाही."
+            elif lang == "hi":
+                text = "📁 **फाइल खोज (File Search):** दिए गए फिल्टर से मेल खाती कोई अधिकृत फाइल नहीं मिली।"
+                speech = "कोई मेल खाती फाइल नहीं मिली।"
+            elif lang == "hinglish":
+                text = "📁 **File Search:** Diye gaye criteria se match karti koi authorized file nahi mili."
+                speech = "Koi matching file nahi mili."
+            else:
+                text = "📁 **File Search:** No matching files found in your authorized folders."
+                speech = "No matching files were found in authorized folders."
+            return text, speech
+
+        lines = []
+        for f in matches[:6]:
+            sz_kb = round(f.get("size_bytes", 0) / 1024, 1)
+            lines.append(f"- 📄 `{f.get('filename')}` ({sz_kb} KB) — `{f.get('relative_path')}`")
+        list_md = "\n".join(lines)
+
+        if lang == "mr":
+            text = f"📁 **फाइल शोध परिणाम ({total} फाइल्स आढळल्या):**\n\n{list_md}"
+            speech = f"मी तुमच्या अधिकृत फोल्डरमध्ये {total} फाइल्स शोधल्या आहेत."
+        elif lang == "hi":
+            text = f"📁 **फाइल खोज परिणाम ({total} फाइलें मिलीं):**\n\n{list_md}"
+            speech = f"मैंने आपके अधिकृत फोल्डर में {total} फाइलें ढूंढ ली हैं।"
+        elif lang == "hinglish":
+            text = f"📁 **File Search Results ({total} matches):**\n\n{list_md}"
+            speech = f"Maine aapke authorized folders mein {total} files find kar li hain."
+        else:
+            text = f"📁 **File Explorer Search Results ({total} matches):**\n\n{list_md}"
+            speech = f"Found {total} matching files in authorized folders."
+        return text, speech
+
+    if tool_name == "file_explorer_read_document":
+        res = tool_result_data
+        if res.get("status") == "ERROR":
+            return f"❌ **File Read Error:** {res.get('message', 'Access denied.')}", "Could not read the requested document."
+        fname = res.get("filename", "document")
+        chars = res.get("character_count", 0)
+        preview = res.get("extracted_text", "")[:400]
+        text = f"📄 **Document Content: `{fname}` ({chars} chars):**\n\n```text\n{preview}\n...\n```"
+        speech = f"Read document {fname} with {chars} characters extracted."
+        return text, speech
+
+    if tool_name == "file_explorer_summarize_document":
+        res = tool_result_data
+        if res.get("status") == "ERROR":
+            return f"❌ **Summarization Error:** {res.get('message')}", "Failed to summarize document."
+
+        summary = res.get("summary", "")
+        takeaways = res.get("key_takeaways", [])
+        action_items = res.get("action_items", [])
+        dlp_violations = res.get("dlp_violations_found", 0)
+
+        t_str = "\n".join([f"- {t}" for t in takeaways]) if takeaways else "- No key takeaways noted."
+        a_str = "\n".join([f"- [ ] {a}" for a in action_items]) if action_items else "- No immediate action items."
+
+        if lang == "mr":
+            text = f"📊 **दस्तऐवज सारांश (Document Summary — `{res.get('filename')}`):**\n\n{summary}\n\n**महत्त्वाचे मुद्दे:**\n{t_str}\n\n**आवश्यक कृती:**\n{a_str}\n\n🛡️ *DLP तपासणी: {dlp_violations} संवेदनशील नोंदी संरक्षित.*"
+            speech = f"मी {res.get('filename')} चा सारांश आणि महत्त्वाचे मुद्दे तयार केले आहेत."
+        elif lang == "hi":
+            text = f"📊 **दस्तावेज़ सारांश (Document Summary — `{res.get('filename')}`):**\n\n{summary}\n\n**मुख्य बिंदु:**\n{t_str}\n\n**कार्रवाई योग्य कार्य:**\n{a_str}\n\n🛡️ *DLP सुरक्षा: {dlp_violations} संवेदनशील क्रेडेंशियल सुरक्षित.*"
+            speech = f"मैंने {res.get('filename')} का सारांश और मुख्य बिंदु तैयार कर दिए हैं।"
+        elif lang == "hinglish":
+            text = f"📊 **Document Summary (`{res.get('filename')}`):**\n\n{summary}\n\n**Key Takeaways:**\n{t_str}\n\n**Action Items:**\n{a_str}\n\n🛡️ *DLP Redaction: {dlp_violations} secrets sanitized.*"
+            speech = f"Maine {res.get('filename')} ka summary aur action items summarize kar diya hai."
+        else:
+            text = f"📊 **Document Executive Summary (`{res.get('filename')}`):**\n\n{summary}\n\n**Key Takeaways:**\n{t_str}\n\n**Action Items:**\n{a_str}\n\n🛡️ *DLP Protection: {dlp_violations} sensitive items redacted prior to model analysis.*"
+            speech = f"Summarized {res.get('filename')} with DLP protection applied."
+        return text, speech
+
+    if tool_name == "file_explorer_find_duplicates":
+        res = tool_result_data
+        total_groups = res.get("total_duplicate_sets", 0)
+        reclaimable_bytes = res.get("reclaimable_bytes", 0)
+        savings_mb = round(reclaimable_bytes / (1024 * 1024), 1)
+        savings_str = f"{savings_mb} MB" if savings_mb >= 1 else f"{round(reclaimable_bytes / 1024, 1)} KB"
+
+        dup_sets = res.get("duplicate_sets", [])
+        detail_lines = []
+        for idx, ds in enumerate(dup_sets[:3], 1):
+            detail_lines.append(f"**Group {idx}** ({ds.get('count')} copies, {round(ds.get('reclaimable_bytes', 0)/1024, 1)} KB recoverable):\n" + "\n".join([f"  - `{Path(f).name}` (`{f}`)" for f in ds.get("files", [])[:3]]))
+        detail_md = "\n\n".join(detail_lines) if detail_lines else "No duplicate clusters detected."
+
+        if lang == "mr":
+            text = f"👥 **डुप्लिकेट फाइल्स तपासणी:**\n\nमला {total_groups} डुप्लिकेट फाईल गट आढळले आहेत. संभाव्य स्टोरेज बचत: **{savings_str}**. कोणतीही फाईल हटवली गेली नाही.\n\n{detail_md}"
+            speech = f"मला {total_groups} डुप्लिकेट फाईल गट आढळले आहेत. संभाव्य स्टोरेज बचत: {savings_str}. कोणतीही फाईल हटवली गेली नाही."
+        elif lang == "hi":
+            text = f"👥 **डुप्लिकेट फाइल रिपोर्ट:**\n\nमुझे {total_groups} डुप्लिकेट फाइल समूह मिले हैं। संभावित स्टोरेज बचत: **{savings_str}**। कोई भी फाइल डिलीट नहीं की गई है।\n\n{detail_md}"
+            speech = f"मुझे {total_groups} डुप्लिकेट फाइल समूह मिले हैं। संभावित स्टोरेज बचत: {savings_str}। कोई भी फाइल डिलीट नहीं की गई है।"
+        elif lang == "hinglish":
+            text = f"👥 **Duplicate Files Analysis:**\n\nMaine {total_groups} duplicate file groups dhunde hain. Potential storage savings: **{savings_str}**. Koi bhi file delete nahi ki gayi.\n\n{detail_md}"
+            speech = f"Maine {total_groups} duplicate file groups dhunde hain. Potential storage savings: {savings_str}. Koi bhi file delete nahi ki gayi."
+        else:
+            text = f"👥 **Duplicate Files Report:**\n\nI found {total_groups} duplicate file groups. Potential storage savings: **{savings_str}**. No files were deleted.\n\n{detail_md}"
+            speech = f"I found {total_groups} duplicate file groups. Potential storage savings: {savings_str}. No files were deleted."
+        return text, speech
+
+    if tool_name == "file_explorer_scan_file_security":
+        res = tool_result_data
+        if res.get("status") == "ERROR":
+            return f"❌ **File Security Scan Error:** {res.get('message')}", "Security scan encountered an error."
+
+        fname = res.get("filename", "file")
+        sha = res.get("sha256_hash", "")
+        entropy = res.get("entropy_score", 0.0)
+        verdict = res.get("verdict", "CLEAN")
+        score = res.get("threat_score", 0)
+        findings = res.get("findings", [])
+        find_str = "\n".join([f"- {f}" for f in findings]) if findings else "- No heuristic threat indicators detected."
+
+        if lang == "mr":
+            text = (
+                f"🛡️ **फाइल सुरक्षा तपासणी (File Security Scan): `{fname}`**\n\n"
+                f"- **सुरक्षा निकाल (Verdict):** **{verdict}** (जोखीम गुण: {score}/100)\n"
+                f"- **SHA-256 Hash:** `{sha}`\n"
+                f"- **Shannon Entropy:** {entropy}/8.0\n\n"
+                f"**तपासणी निष्कर्ष:**\n{find_str}\n\n"
+                f"⚠️ *टीप: स्कॅन पूर्ण झाला. काही पर्यायी स्कॅनर स्थापित नसू शकतात. शून्य-ट्रस्ट धोरण लागू आहे.*"
+            )
+            speech = f"File scan completed. SHA-256 and available scanner results are ready. Verdict is {verdict}. Some optional scanners may not be installed."
+        elif lang == "hi":
+            text = (
+                f"🛡️ **फाइल सुरक्षा स्कैन (File Security Scan): `{fname}`**\n\n"
+                f"- **सुरक्षा परिणाम (Verdict):** **{verdict}** (थ्रेट स्कोर: {score}/100)\n"
+                f"- **SHA-256 Hash:** `{sha}`\n"
+                f"- **Shannon Entropy:** {entropy}/8.0\n\n"
+                f"**जांच निष्कर्ष:**\n{find_str}\n\n"
+                f"⚠️ *सूचना: फाइल स्कैन पूरा हुआ। कुछ वैकल्पिक स्कैनर स्थापित नहीं हो सकते हैं।* "
+            )
+            speech = f"File scan completed. SHA-256 and available scanner results are ready. Verdict is {verdict}. Some optional scanners may not be installed."
+        elif lang == "hinglish":
+            text = (
+                f"🛡️ **File Security Scan: `{fname}`**\n\n"
+                f"- **Security Verdict:** **{verdict}** (Threat Score: {score}/100)\n"
+                f"- **SHA-256 Hash:** `{sha}`\n"
+                f"- **Entropy Score:** {entropy}/8.0\n\n"
+                f"**Findings:**\n{find_str}\n\n"
+                f"⚠️ *Note: File scan completed. SHA-256 and available scanner results are ready. Some optional scanners may not be installed.*"
+            )
+            speech = f"File scan completed. SHA-256 and available scanner results are ready. Verdict is {verdict}. Some optional scanners may not be installed."
+        else:
+            text = (
+                f"🛡️ **File Security Inspection: `{fname}`**\n\n"
+                f"- **Verdict:** **{verdict}** (Threat Score: {score}/100)\n"
+                f"- **SHA-256:** `{sha}`\n"
+                f"- **Shannon Entropy:** {entropy}/8.0\n\n"
+                f"**Security Findings:**\n{find_str}\n\n"
+                f"⚠️ *Note: File scan completed. SHA-256 and available scanner results are ready. Some optional scanners may not be installed.*"
+            )
+            speech = f"File scan completed. SHA-256 and available scanner results are ready. Verdict is {verdict}. Some optional scanners may not be installed."
+        return text, speech
+
+    if tool_name == "file_explorer_organize_folder":
+        res = tool_result_data
+        fname = res.get("folder_name", "folder")
+        total = res.get("total_files", 0)
+        cats = res.get("category_summary", {})
+        cat_str = ", ".join([f"{k}: {v}" for k, v in cats.items() if v > 0]) or "Empty folder"
+
+        if res.get("status") == "APPROVAL_REQUIRED":
+            appr_id = res.get("approval_id")
+            text = (
+                f"🗂️ **Folder Organization Plan (`{fname}`):**\n\n"
+                f"- **Analyzed Files:** {total}\n"
+                f"- **Categories:** `{cat_str}`\n\n"
+                f"⚠️ **Operator Approval Ticket #{appr_id} Created:**\n"
+                f"No files were moved automatically. Please review and approve this action in the Approvals queue."
+            )
+            speech = f"Organization plan prepared for {total} files. Approval ticket #{appr_id} created for operator review. No files were moved automatically."
+            return text, speech
+
+        if lang == "mr":
+            text = (
+                f"🗂️ **फोल्डर नियोजन (Folder Organization — `{fname}`):**\n\n"
+                f"मी तुमच्या {fname} फोल्डरचे विश्लेषण केले आहे आणि {total} फाइल्ससाठी व्यवस्थापन योजना तयार केली आहे ({cat_str}). कोणतीही फाईल हलवली नाही. आपण योजनेचे पुनरावलोकन करून मंजुरी विनंती करू इच्छिता का?"
+            )
+            speech = f"मी तुमच्या {fname} फोल्डरचे विश्लेषण केले आहे आणि व्यवस्थापन योजना तयार केली आहे. कोणतीही फाईल हलवली नाही. आपण योजनेचे पुनरावलोकन करून मंजुरी विनंती करू इच्छिता का?"
+        elif lang == "hi":
+            text = (
+                f"🗂️ **फोल्डर पुनर्गठन योजना (`{fname}`):**\n\n"
+                f"मैंने आपके {fname} फोल्डर का विश्लेषण किया है और {total} फाइलों के लिए व्यवस्था योजना तैयार की है ({cat_str})। कोई भी फाइल मूव नहीं की गई है। क्या आप योजना की समीक्षा करके अप्रूवल रिक्वेस्ट करना चाहते हैं?"
+            )
+            speech = f"मैंने आपके {fname} फोल्डर का विश्लेषण किया है और व्यवस्था योजना तैयार की है। कोई भी फाइल मूव नहीं की गई है। क्या आप योजना की समीक्षा करके अप्रूवल रिक्वेस्ट करना चाहते हैं?"
+        elif lang == "hinglish":
+            text = (
+                f"🗂️ **Folder Organization Plan (`{fname}`):**\n\n"
+                f"Maine aapka {fname} folder analyze kiya hai aur {total} files ke liye organization plan banaya hai ({cat_str}). Koi bhi file move nahi ki gayi. Kya aap plan review karke approval request karna chahte hain?"
+            )
+            speech = f"Maine aapka {fname} folder analyze kiya hai aur {total} files ke liye organization plan banaya hai. Koi bhi file move nahi ki gayi. Kya aap plan review karke approval request karna chahte hain?"
+        else:
+            text = (
+                f"🗂️ **Folder Organization Suggestion (`{fname}`):**\n\n"
+                f"I analyzed your {fname} folder and prepared an organization plan for {total} files ({cat_str}). No files were moved. Would you like to review the plan and request approval?"
+            )
+            speech = f"I analyzed your {fname} folder and prepared an organization plan. No files were moved. Would you like to review the plan and request approval?"
+        return text, speech
+
+    if tool_name == "file_explorer_manage_folder_permission":
+        res = tool_result_data
+        action = res.get("action", "list")
+
+        if res.get("status") == "CONFIRMATION_REQUIRED":
+            msg = res.get("message", "Confirmation required.")
+            text = f"⚠️ **User Confirmation Required:**\n\n{msg}"
+            speech = f"User confirmation required: {msg}"
+            return text, speech
+
+        if action == "list":
+            folders = res.get("folders", [])
+            lines = [f"- 📁 **{f.get('display_name')}** (`{f.get('access_scope')}`) — `{f.get('canonical_path')}` (ID: `{f.get('folder_id')}`)" for f in folders]
+            f_md = "\n".join(lines) if lines else "No folders are currently authorized."
+            text = f"📂 **Authorized Permitted Folders ({len(folders)} Active):**\n\n{f_md}"
+            speech = f"You have {len(folders)} active authorized folders registered in AgentShield."
+            return text, speech
+
+        text = f"📂 **Folder Permission Update:** {res.get('message', 'Completed.')}"
+        speech = res.get("message", "Folder permissions updated.")
+        return text, speech
+
+    if tool_name == "orchestrator_list_agents":
+        res = tool_result_data or {}
+        agents = res.get("agents", [])
+        total = res.get("total_agents", len(agents))
+        agent_lines = [
+            f"- **{a.get('name')}** (`{a.get('id')}`) — Status: `{a.get('status')}`, Health: `{a.get('health')}`\n  Capabilities: {', '.join(a.get('capabilities', []))}"
+            for a in agents
+        ]
+        agent_md = "\n".join(agent_lines) if agent_lines else "No specialized agents registered."
+        if lang == "mr":
+            text = f"🤖 **AMOJA AI सेंट्रल ऑर्केस्ट्रेटर एजंट्स ({total} सक्रिय):**\n\n{agent_md}\n\nसर्व एजंट्स झिरो-ट्रस्ट धोरणांतर्गत सुरक्षितपणे जोडलेले आहेत."
+            speech = f"AMOJA ऑर्केस्ट्रेटरकडे एकूण {total} विशेषीकृत एजंट्स उपलब्ध आहेत."
+        elif lang == "hi":
+            text = f"🤖 **AMOJA AI सेंट्रल ऑर्केस्ट्रेटर एजेंट्स ({total} एक्टिव):**\n\n{agent_md}\n\nसभी एजेंट्स जीरो-ट्रस्ट पॉलिसी के तहत सुरक्षित रूप से कनेक्टेड हैं."
+            speech = f"AMOJA ऑर्केस्ट्रेटर में कुल {total} स्पेशलाइज्ड एजेंट्स सक्रिय हैं."
+        elif lang == "hinglish":
+            text = f"🤖 **AMOJA AI Central Orchestrator Agents ({total} Active):**\n\n{agent_md}\n\nAll agents are safely connected under Zero-Trust policy."
+            speech = f"AMOJA Orchestrator ke paas total {total} specialized agents active hain."
+        else:
+            text = f"🤖 **AMOJA AI Central Orchestrator Agents ({total} Active):**\n\n{agent_md}\n\nAll specialized agents operate under strict Zero-Trust governance."
+            speech = f"AMOJA Orchestrator has {total} specialized agents registered and healthy."
+        return text, speech
+
+    if tool_name == "orchestrator_create_task":
+        res = tool_result_data or {}
+        task_id = res.get("task_id", "N/A")
+        status = res.get("status", "PENDING")
+        obj = res.get("user_objective", "")
+        steps = res.get("steps", [])
+        total_steps = res.get("total_steps", len(steps))
+        completed_steps = sum(1 for s in steps if s.get("status") == "COMPLETED")
+        waiting_steps = sum(1 for s in steps if s.get("status") == "WAITING_APPROVAL")
+        agents_used = ", ".join(res.get("required_agents", [])) or "Specialized Agents"
+
+        step_lines = [
+            f"- Step {s.get('step_order')}: **{s.get('action')}** on `{s.get('assigned_agent_id')}` -> [{s.get('status')}]"
+            for s in steps
+        ]
+        steps_md = "\n".join(step_lines) if step_lines else "Steps scheduled."
+
+        approval_notice = ""
+        if waiting_steps > 0 or status == "PAUSED_WAITING_APPROVAL":
+            approval_notice = "\n\n⚠️ **Human-in-the-Loop Required:** Sensitive operation is paused awaiting explicit human approval in the Approvals queue."
+
+        if lang == "mr":
+            text = (
+                f"🎯 **AMOJA मल्टी-एजंट ऑर्केस्ट्रेशन टास्क तयार केला:**\n\n"
+                f"- **टास्क आयडी:** `{task_id}`\n"
+                f"- **उद्दिष्ट:** {obj}\n"
+                f"- **स्थिती:** `{status}` ({completed_steps}/{total_steps} पायऱ्या पूर्ण)\n"
+                f"- **सहभागी एजंट्स:** {agents_used}\n\n"
+                f"**पायऱ्यांचा तपशील:**\n{steps_md}{approval_notice}"
+            )
+            speech = f"टास्क {task_id} ऑर्केस्ट्रेट केला आहे. {completed_steps} पैकी {total_steps} पायऱ्या पूर्ण झाल्या आहेत."
+        elif lang == "hi":
+            text = (
+                f"🎯 **AMOJA मल्टी-एजेंट ऑर्केस्ट्रेशन टास्क तैयार किया गया:**\n\n"
+                f"- **टास्क आईडी:** `{task_id}`\n"
+                f"- **उद्देश्य:** {obj}\n"
+                f"- **स्थिति:** `{status}` ({completed_steps}/{total_steps} स्टेप्स पूरे)\n"
+                f"- **शामिल एजेंट्स:** {agents_used}\n\n"
+                f"**स्टेप्स का विवरण:**\n{steps_md}{approval_notice}"
+            )
+            speech = f"टास्क {task_id} ऑर्केस्ट्रेट कर दिया गया है. {completed_steps} स्टेप्स निष्पादित हो चुके हैं."
+        elif lang == "hinglish":
+            text = (
+                f"🎯 **AMOJA Multi-Agent Orchestration Task Created:**\n\n"
+                f"- **Task ID:** `{task_id}`\n"
+                f"- **Objective:** {obj}\n"
+                f"- **Status:** `{status}` ({completed_steps}/{total_steps} steps finished)\n"
+                f"- **Required Agents:** {agents_used}\n\n"
+                f"**Workflow Steps:**\n{steps_md}{approval_notice}"
+            )
+            speech = f"Multi-agent task {task_id} orchestrate ho gaya hai. Status is {status}."
+        else:
+            text = (
+                f"🎯 **AMOJA Multi-Agent Orchestration Task Initiated:**\n\n"
+                f"- **Task ID:** `{task_id}`\n"
+                f"- **Objective:** {obj}\n"
+                f"- **Status:** `{status}` ({completed_steps}/{total_steps} steps finished)\n"
+                f"- **Assigned Agents:** {agents_used}\n\n"
+                f"**Execution Steps:**\n{steps_md}{approval_notice}"
+            )
+            speech = f"Multi-agent task {task_id} initiated. Current status is {status} with {completed_steps} steps completed."
+        return text, speech
+
+    # --- Stage 13 Productivity & Workflow Automation Synthesis ---
+    if tool_name == "calendar_get_schedule":
+        res = tool_result_data or {}
+        if not res.get("authorized"):
+            msg = res.get("message", "No authorized calendar account connected.")
+            return f"📅 **Calendar Authorization Required:**\n\n{msg}", "Please authorize Google or Outlook Calendar in the Productivity Hub first."
+        events = res.get("events", [])
+        lines = [f"- 🗓️ **{e['title']}** (`{e['start_time']}` → `{e['end_time']}`)" for e in events[:8]]
+        ev_md = "\n".join(lines) if lines else "No events scheduled for this period."
+        if lang == "mr":
+            return f"📅 **तुमचे वेळापत्रक ({len(events)} इव्हेंट्स):**\n\n{ev_md}", f"तुमच्या कॅलेंडरवर {len(events)} इव्हेंट्स आहेत."
+        if lang == "hi":
+            return f"📅 **आपका शेड्यूल ({len(events)} इवेंट्स):**\n\n{ev_md}", f"आपके कैलेंडर पर {len(events)} इवेंट्स निर्धारित हैं."
+        if lang == "hinglish":
+            return f"📅 **Aapka Calendar Schedule ({len(events)} events):**\n\n{ev_md}", f"Aapke calendar par {len(events)} events scheduled hain."
+        return f"📅 **Your Calendar Schedule ({len(events)} events):**\n\n{ev_md}", f"You have {len(events)} scheduled calendar events."
+
+    if tool_name == "calendar_create_event":
+        res = tool_result_data or {}
+        if res.get("requires_confirmation"):
+            return f"⚠️ **Calendar Confirmation Required:**\n\n{res.get('message')}", "Confirmation required before creating this calendar event."
+        if res.get("status") == "AUTHORIZATION_REQUIRED":
+            return f"📅 **Calendar Authorization Required:**\n\n{res.get('message')}", "Please connect an authorized Google or Outlook Calendar account first."
+        return f"✅ **Calendar Event Created:** `{res.get('event', {}).get('title', 'Meeting')}`", "Calendar event has been scheduled."
+
+    if tool_name == "reminder_create_smart":
+        res = tool_result_data or {}
+        title = res.get("title", "Reminder")
+        due = res.get("due_time", "Soon")
+        rec = res.get("recurrence_rule", "NONE")
+        if res.get("duplicate"):
+            return f"⏰ **Duplicate Reminder Prevented:** Active reminder `{title}` for `{due}` already exists (#{res.get('id')}).", "An identical active reminder already exists."
+        if lang == "mr":
+            return f"⏰ **स्मार्ट स्मरणपत्र सेव्ह केले:** `{title}` (वेळ: {due}, पुनरावृत्ती: {rec})", f"मी {due} साठी तुमचे स्मरणपत्र जतन केले आहे."
+        if lang == "hi":
+            return f"⏰ **स्मार्ट रिमाइंडर सेट किया गया:** `{title}` (समय: {due}, पुनरावृत्ति: {rec})", f"मैंने {due} के लिए रिमाइंडर सेट कर दिया है."
+        if lang == "hinglish":
+            return f"⏰ **Smart Reminder Saved:** `{title}` (Time: {due}, Recurrence: {rec})", f"Maine {due} ke liye aapka smart reminder save kar diya hai."
+        return f"⏰ **Smart Reminder Saved:** `{title}` (Due: {due}, Recurrence: {rec})", f"Smart reminder saved for {due}."
+
+    if tool_name == "task_daily_summary":
+        res = tool_result_data or {}
+        return (
+            f"✅ **Daily Task Summary:**\n\n"
+            f"- **Pending Tasks:** {res.get('pending_count', 0)} (Critical: {res.get('critical_count', 0)}, High: {res.get('high_count', 0)})\n"
+            f"- **Overdue:** {res.get('overdue_count', 0)}\n"
+            f"- **Completed:** {res.get('completed_count', 0)}",
+            f"You have {res.get('pending_count', 0)} pending tasks and {res.get('overdue_count', 0)} overdue tasks."
+        )
+
+    if tool_name == "email_summarize_unread":
+        res = tool_result_data or {}
+        if not res.get("connected"):
+            return f"📬 **Gmail Authorization Required:**\n\n{res.get('message')}", "No authorized Gmail account is connected."
+        cnt = res.get("unread_count", 0)
+        cats = res.get("categories", {})
+        return (
+            f"📬 **Unread Email Productivity Digest ({cnt} Unread):**\n\n"
+            f"- **Critical/High Priority:** {cats.get('CRITICAL_OR_HIGH', 0)}\n"
+            f"- **Security Alerts:** {cats.get('SECURITY_ALERT', 0)}\n"
+            f"- **Important:** {cats.get('IMPORTANT', 0)}",
+            f"You have {cnt} unread emails across your authorized Gmail inbox."
+        )
+
+    if tool_name == "workflow_run_automation":
+        res = tool_result_data or {}
+        return (
+            f"⚡ **Workflow Automation (`{res.get('workflow_type')}`):** Status `{res.get('status')}` (ID: `{res.get('workflow_id')}`)",
+            f"Productivity workflow status is {res.get('status')}."
+        )
+
+    # --- Stage 14 Knowledge Base & Personal Learning Synthesis ---
+    if tool_name == "knowledge_search":
+        res = tool_result_data or {}
+        if not res.get("grounded"):
+            return (
+                f"📚 **Knowledge Base Search (`{res.get('query')}`):**\n\n{res.get('grounded_answer')}",
+                "I could not find verified matching content in your authorized knowledge base."
+            )
+        return res.get("grounded_answer", ""), f"Found {res.get('total_matches', 0)} relevant matches in your knowledge base."
+
+    if tool_name == "learning_generate_quiz":
+        res = tool_result_data or {}
+        qs = res.get("questions", [])
+        preview = "\n".join(f"{q['index']}. {q['question']}" for q in qs[:5])
+        return (
+            f"📝 **Generated Quiz ({res.get('total_questions', 0)} {res.get('question_type', 'mcq').upper()} Questions):**\n\n{preview}",
+            f"Generated {res.get('total_questions', 0)} quiz questions ready in the Learning Center."
+        )
+
+    if tool_name == "learning_create_study_plan":
+        res = tool_result_data or {}
+        sched = res.get("schedule", [])
+        lines = "\n".join(f"- {s['focus']}" for s in sched[:5])
+        return (
+            f"📅 **Study Plan Created ({res.get('duration_days')} Days — {res.get('topic')}):**\n\n{lines}",
+            f"Created a {res.get('duration_days')}-day study plan for {res.get('topic')}."
+        )
+
+    if tool_name == "learning_track_progress":
+        res = tool_result_data or {}
+        return (
+            f"📊 **Personal Learning Progress:**\n\n"
+            f"- **Study Plans:** {res.get('study_plans_count', 0)}\n"
+            f"- **Completed Topics:** {res.get('completed_topics_count', 0)} / Pending: {res.get('pending_topics_count', 0)}\n"
+            f"- **Average Quiz Score:** {res.get('average_quiz_score', 0)}%\n"
+            f"- **Flashcards Needing Revision:** {res.get('flashcards_needing_revision', 0)}",
+            f"Your average quiz score is {res.get('average_quiz_score', 0)} percent with {res.get('completed_topics_count', 0)} completed topics."
+        )
+
+    if tool_name in {"proactive_monitor_manage", "workflow_builder_manage"}:
+        res = tool_result_data or {}
+        if res.get("status") == "CONSENT_REQUIRED":
+            exp = res.get("explanation", {})
+            perms = ", ".join(res.get("required_permissions") or exp.get("required_permissions") or ["READ_AUTHORIZED_TELEMETRY"])
+            return (
+                f"🛡️ **Activation Consent Required Before Running Automation:**\n\n"
+                f"- **What will be monitored / run:** {exp.get('monitors', res.get('workflow_id', 'Automation Workflow'))}\n"
+                f"- **Schedule / Frequency:** Every {exp.get('frequency_minutes', 1440)} minutes\n"
+                f"- **Required Permissions:** {perms}\n\n"
+                f"{res.get('message', 'Please enable activation consent in the Autonomous Agents Hub.')}",
+                "Explicit user activation consent is required before enabling this background automation."
+            )
+        return (
+            f"✅ Automation configured ({res.get('status')}).",
+            "Automation rule configured successfully."
+        )
+
+    if tool_name == "autonomous_manage_task":
+        res = tool_result_data or {}
+        if res.get("status") == "PAUSED_ALL":
+            return (
+                f"⏸️ **All Background Automations Paused:** {res.get('paused_tasks', 0)} tasks, {res.get('paused_monitors', 0)} monitors, and {res.get('paused_workflows', 0)} workflows paused cleanly.",
+                "All active background automations have been paused."
+            )
+        return (f"Autonomous Tasks listed ({len(res.get('tasks', []))} total).", "Autonomous tasks loaded.")
+
+    if tool_name == "multi_agent_security_report":
+        res = tool_result_data or {}
+        contribs = res.get("agent_contributions", [])
+        lines = "\n".join(f"- **{c.get('source_agent_id')}**: {c.get('status')} — {c.get('step_description', '')}" for c in contribs)
+        return (
+            f"🛡️ **Collaborative Multi-Agent Laptop Security Report:**\n\n{lines}\n\n*Consolidated by AMOJA AI & audited by AgentShield.*",
+            f"Completed collaborative laptop security report across {len(contribs)} specialized agents."
+        )
+
+    if tool_name == "defense_posture_scan":
+        res = tool_result_data or {}
+        if res.get("status") != "COMPLETED":
+            return (f"⚠️ Defense scan notice: {res.get('message', res.get('status'))}", res.get("message", "Device check required."))
+        corrs = res.get("correlations", [])
+        return (
+            f"🛡️ **Defense Center Unified Scan ({res.get('device_id')}):**\n\n"
+            f"- **Host Threat Score:** {res.get('risk_score')}/100 ({res.get('posture_level')})\n"
+            f"- **Correlated Cases Detected:** {len(corrs)}\n"
+            f"- **Explanation:** {res.get('xai_explanation', {}).get('summary', '')}",
+            f"Defense Center scan finished. Host threat score is {res.get('risk_score')} out of 100 with {len(corrs)} correlated detections."
+        )
+
+    if tool_name == "defense_investigate_threats":
+        res = tool_result_data or {}
+        items = res.get("correlations", [])
+        preview = "\n".join(f"- **[{c['severity']}]** {c['title']} (Risk {c['risk_score']}/100)" for c in items[:5])
+        return (
+            f"🔎 **Correlated Defense Cases ({res.get('count', 0)}):**\n\n{preview or 'No active correlated threats detected.'}",
+            f"Found {res.get('count', 0)} correlated defense cases."
+        )
+
+    if tool_name == "defense_stage_mitigation":
+        res = tool_result_data or {}
+        return (
+            f"⏳ **Mitigation Staged Pending Approval:** {res.get('message', res.get('status'))}",
+            "Defensive mitigation has been queued for human operator approval."
+        )
+
+    if tool_name in {"security_analyze_process", "security_analyze_connection", "security_generate_incident_report"}:
+        res = tool_result_data or {}
+        if res.get("status") != "OK":
+            return (f"⚠️ Security analysis status: {res.get('message', res.get('status'))}", "Security analysis completed with notices.")
+        return (
+            f"🛡️ **AMOJA AI Security Analysis ({res.get('severity', 'MEDIUM')}):**\n\n"
+            f"- **What happened:** {res.get('what_happened')}\n"
+            f"- **Why suspicious:** {res.get('why_suspicious')}\n"
+            f"- **Severity:** {res.get('severity')}\n"
+            f"- **Next steps:** {res.get('next_steps')}",
+            f"Security analysis severity is {res.get('severity')}. {res.get('what_happened')}"
+        )
+
+    if tool_name == "security_correlate_events":
+        res = tool_result_data or {}
+        return (
+            f"🔗 **Event Correlation Summary ({res.get('device_id', 'host')}):** Estimated Risk **{res.get('risk_score', 0)}/100 ({res.get('severity', 'LOW')})** across {len(res.get('correlations', []))} correlated group(s). *(Analytical risk estimate for review.)*",
+            f"Event correlation complete with {len(res.get('correlations', []))} correlated cases."
+        )
+
+    if tool_name == "security_behavioral_baseline_status":
+        res = tool_result_data or {}
+        st = res.get("status")
+        if st not in {"BASELINE_READY", "COLD_START"}:
+            return (f"⚠️ Behavioral baseline notice: {res.get('message', st)}", "Baseline check requires an authorized device.")
+        if st == "COLD_START":
+            return (
+                f"📊 **Behavioral Baseline Status ({res.get('device_id')}):** Cold-start state (0 samples learned yet; uncorroborated deviations remain attenuated).",
+                "Device is in baseline cold-start state."
+            )
+        b = res.get("baseline", {})
+        return (
+            f"📊 **Behavioral Baseline ({res.get('device_id')}):** `{b.get('sample_count', 0)}` sample(s) learned, "
+            f"`{len(b.get('normal_processes', []))}` normal processes, `{len(b.get('normal_ports', []))}` expected ports, Firewall Expected Enabled: `{b.get('normal_firewall_enabled')}`.",
+            f"Behavioral baseline active with {b.get('sample_count', 0)} learned samples."
+        )
+
+    if tool_name == "security_detect_behavioral_anomalies":
+        res = tool_result_data or {}
+        if res.get("status") != "COMPLETED":
+            return (f"⚠️ Behavioral detection notice: {res.get('message', res.get('status'))}", "Behavioral scan stopped.")
+        anomalies = res.get("anomalies", [])
+        observed_cnt = sum(1 for a in anomalies if a.get("evidence_type") == "OBSERVED_EVIDENCE")
+        heur_cnt = len(anomalies) - observed_cnt
+        top = "\n".join(f"- **[{a.get('severity')}] ({a.get('evidence_type')})** {a.get('anomaly_type')}: {a.get('explanation')}" for a in anomalies[:5])
+        return (
+            f"🧬 **Behavioral Anomaly Scan ({res.get('device_id')}):**\n\n"
+            f"- **Observed Evidence:** {observed_cnt} | **Heuristic Detections:** {heur_cnt}\n"
+            f"- **AI Assessment Score:** {res.get('anomaly_score')}/100 ({res.get('severity')})\n\n"
+            f"{top or 'No behavioral anomalies detected.'}",
+            f"Behavioral anomaly scan complete. Risk score is {res.get('anomaly_score')} with {observed_cnt} observed evidence findings."
+        )
+
+    if tool_name == "security_correlate_attack_chains":
+        res = tool_result_data or {}
+        ch = res.get("attack_chain") or {}
+        if res.get("status") != "COMPLETED" or not ch:
+            return (f"🔗 **Attack-Chain Correlation:** {res.get('message', 'No corroborated multi-stage attack chains detected.')}", "No active attack chains detected.")
+        mitre = ch.get("mitre_mappings", [])
+        techs = ", ".join(f"{m.get('technique_id')} ({m.get('classification', m.get('evidence_type'))})" for m in mitre) or "None"
+        return (
+            f"🕸️ **Correlated Attack Chain (`{ch.get('chain_id')}`):**\n\n"
+            f"- **Incident Linked:** #{ch.get('incident_id')} | **Severity:** {ch.get('severity')} (Confidence {ch.get('overall_confidence')})\n"
+            f"- **MITRE ATT&CK Techniques (Evidence-Backed):** {techs}\n"
+            f"- **AI Assessment Note:** Review timeline relationships before authorizing sensitive containment.",
+            f"Correlated attack chain linked to incident {ch.get('incident_id')} covering {len(mitre)} MITRE techniques."
+        )
+
+    if tool_name == "security_investigate_incident":
+        res = tool_result_data or {}
+        if res.get("status") != "OK":
+            return (f"⚠️ Incident investigation notice: {res.get('message', res.get('status'))}", "Incident not found.")
+        inc = res.get("incident", {})
+        ai_sum = res.get("ai_investigation_summary", {})
+        return (
+            f"🕵️ **Incident Investigation Dossier ({inc.get('incident_number')}):**\n\n"
+            f"- **Summary (Observed & Correlated):** {ai_sum.get('summary')}\n"
+            f"- **Timeline Events:** {len(res.get('timeline', []))} | **Entity Relationships:** {len(res.get('evidence_relationships', []))} | **MITRE Mappings:** {len(res.get('mitre_mappings', []))}\n"
+            f"- **Epistemic Boundary (AI Assessment):** {ai_sum.get('observed_vs_ai_distinction')}",
+            f"Investigation bundle ready for incident {inc.get('incident_number')}."
+        )
+
+    if tool_name == "security_trigger_safe_ir_playbook":
+        res = tool_result_data or {}
+        if "playbooks" in res:
+            pbs = res.get("playbooks", [])
+            names = ", ".join(p.get("name", "") for p in pbs[:5])
+            return (
+                f"📘 **Configured IR Playbooks ({len(pbs)}):** {names}. *(Sensitive steps always pause in the approval queue.)*",
+                f"Loaded {len(pbs)} configured incident response playbooks."
+            )
+        return (
+            f"📘 **IR Playbook Run (`{res.get('execution_id', 'n/a')}`):** Status `{res.get('status')}` — "
+            f"Safe steps completed: `{len(res.get('safe_actions_log', []))}`, Staged human approvals required: `{len(res.get('staged_approvals', []))}`.",
+            f"Playbook status is {res.get('status')} with {len(res.get('staged_approvals', []))} approvals waiting."
+        )
+
+    if tool_name == "network_intel_lookup_ip":
+        res = tool_result_data or {}
+        ind = res.get("indicator", "unknown")
+        score = res.get("threat_score", 0)
+        cat = res.get("threat_category", "UNKNOWN")
+        rep = res.get("reputation", "UNKNOWN")
+        is_pvt = res.get("is_private", False)
+        return (
+            f"🌐 **Network Threat Intelligence Lookup (`{ind}`):**\n\n"
+            f"- **Reputation:** `{rep}` (Threat Score: {score}/100)\n"
+            f"- **Category:** `{cat}` | **Source:** `{res.get('source')}`\n"
+            f"- **Private Enclave:** {'Yes (RFC 1918 / Loopback)' if is_pvt else 'No (External Public Endpoint)'}\n"
+            f"- **Details:** {res.get('details')}",
+            f"Threat reputation for {ind} is {rep} with threat score {score} out of 100."
+        )
+
+    if tool_name == "network_analyze_traffic_anomalies":
+        res = tool_result_data or {}
+        b_cnt = res.get("beaconing_count", 0)
+        s_cnt = res.get("bursts_count", 0)
+        top_beacons = "\n".join(f"- **[C2 Beacon]** {b['src_ip']} -> {b['dst_ip']}:{b['dst_port']} (~{b['mean_interval_seconds']}s interval, {b['jitter_percent']}% jitter)" for b in res.get("beaconing_findings", [])[:3])
+        return (
+            f"📡 **Network Traffic Anomaly Analysis ({res.get('device_id')}):**\n\n"
+            f"- **Beaconing Anomalies Detected:** {b_cnt}\n"
+            f"- **Connection Bursts Detected:** {s_cnt}\n\n"
+            f"{top_beacons or 'No persistent beaconing callbacks detected.'}",
+            f"Traffic anomaly analysis complete with {b_cnt} beaconing and {s_cnt} burst anomalies detected."
+        )
+
+    if tool_name == "network_trace_attack_path":
+        res = tool_result_data or {}
+        paths = res.get("attack_paths", [])
+        top_path = paths[0] if paths else None
+        hops_text = "\n".join(f"  {h['hop']}. [{h['stage']}] {h['src']} -> {h['dst']}:{h['port']} ({h['technique']})" for h in (top_path.get("hops", []) if top_path else []))
+        if top_path:
+            lvl = top_path.get("threat_level", "HIGH")
+            summ = top_path.get("summary", "")
+            path_summary = f"**Primary Attack Trajectory ({lvl}):**\n{hops_text}\n\n*Summary:* {summ}"
+        else:
+            path_summary = "No lateral movement or multi-hop pivot paths detected."
+        return (
+            f"🗺️ **Network Attack Path Correlation:** Reconstructed **{len(paths)}** attack path(s).\n\n"
+            f"{path_summary}",
+            f"Correlated {len(paths)} network attack paths."
+        )
+
+    if tool_name == "network_investigate_dns_behavior":
+        res = tool_result_data or {}
+        tot = res.get("total_queries_inspected", 0)
+        dga = res.get("dga_count", 0)
+        dga_samples = "\n".join(f"- `{q['query_domain']}` (Entropy: {q['entropy_score']})" for q in res.get("recent_queries", []) if q.get("is_dga"))
+        return (
+            f"🔍 **DNS Behavior & DGA Investigation:**\n\n"
+            f"- **Queries Inspected:** {tot} | **DGA Anomalies Detected:** {dga}\n\n"
+            f"{f'**High-Entropy Flagged Domains:**\n{dga_samples}' if dga else 'No algorithmically generated domains (DGA) detected.'}",
+            f"DNS behavior check inspected {tot} queries and found {dga} anomalous domains."
+        )
+
+    if tool_name == "network_stage_traffic_mitigation":
+        res = tool_result_data or {}
+        return (
+            f"🛡️ **Network Mitigation Staged (Zero-Trust HITL):**\n\n"
+            f"- **Status:** `{res.get('status')}` (Ticket #{res.get('approval_id')})\n"
+            f"- **Action Type:** `{res.get('action_type')}` on `{res.get('target')}`\n"
+            f"- **Notice:** Defensive mitigation has been staged into the operator approvals queue. Explicit human approval is required prior to execution.",
+            f"Network mitigation staged for approval on target {res.get('target')}."
+        )
+
+    # Stage 19: Multi-Device Management & Secure Remote Access Tool Synthesizers
+    if tool_name == "device_fleet_inventory":
+        res = tool_result_data or {}
+        tot = res.get("total_returned", 0)
+        avg = res.get("average_posture", 100.0)
+        top_devs = "\n".join(f"- **{d.get('device_name')}** ({d.get('id')}) | Group: `{d.get('device_group')}` | Posture: **{d.get('posture_score')}/100** ({d.get('compliance_status')})" for d in res.get("devices", [])[:5])
+        return (
+            f"💻 **AgentShield Multi-Device Fleet Inventory:**\n\n"
+            f"- **Total Devices Analyzed:** {tot}\n"
+            f"- **Average Fleet Posture Score:** **{avg}/100**\n\n"
+            f"**Endpoint Samples:**\n"
+            f"{top_devs or 'No matching enrolled devices found.'}",
+            f"Fleet inventory retrieved with {tot} devices and average posture score of {avg}."
+        )
+
+    if tool_name == "device_evaluate_zero_trust_posture":
+        res = tool_result_data or {}
+        p = res.get("posture") or {}
+        acc = res.get("access_evaluation") or {}
+        dev_id = res.get("device_id")
+        return (
+            f"🛡️ **Zero Trust Device Posture & Access Evaluation (`{dev_id}`):**\n\n"
+            f"- **Posture Score:** **{p.get('posture_score', 0)}/100** (`{p.get('compliance_status')}`)\n"
+            f"- **Target Resource:** `{acc.get('resource_name')}`\n"
+            f"- **Access Decision:** **`{acc.get('decision')}`** (Policy: *{acc.get('policy_matched')}*)\n"
+            f"- **Evaluation Details:** {'; '.join(acc.get('reasons', []))}",
+            f"Zero Trust evaluation complete for device {dev_id}: decision is {acc.get('decision')} with posture score {p.get('posture_score', 0)}."
+        )
+
+    if tool_name == "device_stage_remote_command":
+        res = tool_result_data or {}
+        status = res.get("status")
+        appr_id = res.get("approval_id")
+        return (
+            f"⚡ **Secure Remote Command Staged (`{res.get('command_type')}`):**\n\n"
+            f"- **Device:** `{res.get('device_name')}` (`{res.get('device_id')}`)\n"
+            f"- **Status:** `{status}`" + (f" (Approval Ticket #{appr_id})" if appr_id else "") + f"\n"
+            f"- **Message:** {res.get('message')}\n"
+            f"- **Note:** Sensitive diagnostic & triage commands require explicit human operator approval before execution.",
+            f"Remote command {res.get('command_type')} staged with status {status}."
+        )
+
+    if tool_name == "device_correlate_cross_device_threats":
+        res = tool_result_data or {}
+        cnt = res.get("active_correlations_count", 0)
+        corrs = res.get("correlations", [])
+        corr_list = "\n".join(f"- **[{c.get('severity')}]** {c.get('campaign_name')} (Affected: {len(c.get('affected_device_ids', []))} devices, Type: `{c.get('threat_type')}`)" for c in corrs[:4])
+        return (
+            f"🌐 **Fleet Cross-Device Threat Campaigns:**\n\n"
+            f"- **Active Coordinated Threats:** {cnt}\n\n"
+            f"{corr_list or 'No multi-endpoint campaigns detected. Fleet telemetry is clean.'}",
+            f"Cross-device correlation found {cnt} active threat campaigns across the fleet."
+        )
+
+    if tool_name == "device_execute_lifecycle_action":
+        res = tool_result_data or {}
+        dev_id = res.get("device_id")
+        action = res.get("action")
+        status = res.get("status")
+        msg = res.get("message") or f"Device {dev_id} lifecycle updated to {status}."
+        return (
+            f"🔄 **Device Lifecycle Action Executed:**\n\n"
+            f"- **Device ID:** `{dev_id}`\n"
+            f"- **Action:** `{action}` -> **`{status}`**\n"
+            f"- **Details:** {msg}",
+            f"Device lifecycle action {action} completed for {dev_id} with status {status}."
+        )
+
     # --- Conversational & Fallback Queries (Pure Same-Language Synthesis) ---
     p_lower = (user_prompt or "").lower()
 
@@ -2055,7 +3228,7 @@ async def process_jarvis_turn(
     )
 
     audio_b64 = None
-    if speech_text:
+    if request.is_voice and speech_text:
         try:
             audio_b64 = local_tts_engine.synthesize_base64(speech_text, language=user_lang)
         except Exception:
@@ -2084,7 +3257,7 @@ async def process_jarvis_turn(
         message=clean_text,
         speech_text=speech_text,
         language=user_lang,
-        state=JarvisState.SPEAKING if speech_text else JarvisState.IDLE,
+        state=JarvisState.SPEAKING if (request.is_voice and speech_text) else JarvisState.IDLE,
         tool_calls=tool_calls,
         tool_results=tool_results,
         action_required=action_req,

@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AgentShield — AMOJA AI</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="popup-container">
+    <!-- Header -->
+    <header class="header">
+      <div class="logo-group">
+        <div class="shield-badge">🛡️</div>
+        <div>
+          <h1 class="title">AgentShield</h1>
+          <p class="subtitle">AMOJA AI Browser Agent</p>
+        </div>
+      </div>
+      <div class="header-status">
+        <span id="backend-status-pill" class="status-pill offline">Checking...</span>
+      </div>
+    </header>
+
+    <!-- Master Kill Switch / Pause Toggle -->
+    <div class="control-banner">
+      <div class="control-label">
+        <span class="label-text">Browser Agent Protection</span>
+        <span id="protection-status-desc" class="sub-label">Active (Enforcing Zero-Trust)</span>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="pause-toggle" checked>
+        <span class="slider round"></span>
+      </label>
+    </div>
+
+    <!-- Active Tab Telemetry Card -->
+    <section class="card active-tab-card">
+      <div class="card-header">
+        <span class="card-title">CURRENT ACTIVE TAB</span>
+        <span id="tab-domain-pill" class="tag-pill">Detecting...</span>
+      </div>
+      <div class="tab-body">
+        <div id="tab-title" class="tab-title">Loading tab title...</div>
+        <div id="tab-url" class="tab-url">Loading tab URL...</div>
+      </div>
+    </section>
+
+    <!-- Quick Actions -->
+    <section class="card action-card">
+      <div class="card-header">
+        <span class="card-title">AMOJA AI WORKFLOWS</span>
+      </div>
+      <div class="button-grid">
+        <button id="btn-read-page" class="action-btn primary-btn">
+          <span class="btn-icon">📄</span> Read Webpage
+        </button>
+        <button id="btn-summarize" class="action-btn cyan-btn">
+          <span class="btn-icon">⚡</span> Summarize Tab
+        </button>
+        <button id="btn-screenshot" class="action-btn amber-btn">
+          <span class="btn-icon">📸</span> Capture Viewport
+        </button>
+      </div>
+      <div id="action-feedback" class="feedback-msg hidden"></div>
+    </section>
+
+    <!-- Pending Approvals Banner -->
+    <section id="approvals-section" class="card approval-card hidden">
+      <div class="card-header">
+        <span class="card-title text-amber">⚠️ PENDING HUMAN APPROVAL</span>
+        <span id="approval-count" class="badge-amber">1</span>
+      </div>
+      <div id="approval-item" class="approval-item">
+        <div id="approval-action-text" class="approval-desc">Screenshot of active viewport requested.</div>
+        <div class="approval-actions">
+          <button id="btn-approve" class="decision-btn approve-btn">Approve</button>
+          <button id="btn-reject" class="decision-btn reject-btn">Reject</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Granular Consent & Permissions -->
+    <section class="card permissions-card">
+      <div class="card-header">
+        <span class="card-title">ZERO-TRUST PERMISSION POLICIES</span>
+      </div>
+      <div class="consent-list">
+        <div class="consent-item">
+          <span>Webpage Text Reading</span>
+          <span id="perm-read" class="perm-status granted">GRANTED</span>
+        </div>
+        <div class="consent-item">
+          <span>Active Tab Tracking</span>
+          <span id="perm-tab" class="perm-status granted">GRANTED</span>
+        </div>
+        <div class="consent-item">
+          <span>Viewport Screenshot</span>
+          <span id="perm-screen" class="perm-status approval-req">APPROVAL REQ</span>
+        </div>
+        <div class="consent-item">
+          <span>Browser Navigation</span>
+          <span id="perm-nav" class="perm-status approval-req">APPROVAL REQ</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Audit / Activity Feed -->
+    <section class="card log-card">
+      <div class="card-header">
+        <span class="card-title">RECENT AUDIT EVENTS</span>
+      </div>
+      <ul id="activity-log" class="activity-list">
+        <li>Extension initialized. Connected to 127.0.0.1:8000</li>
+      </ul>
+    </section>
+
+    <!-- Footer -->
+    <footer class="footer">
+      <span>AgentShield v1.0.0</span>
+      <span class="footer-divider">•</span>
+      <span>Zero-Trust Control Plane</span>
+    </footer>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

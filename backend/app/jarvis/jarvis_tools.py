@@ -1,8 +1,11 @@
 import json
 import sqlite3
 import uuid
+import secrets
+import re
+import urllib.parse
 from pathlib import Path
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import Dict, Any, List, Optional
 from pydantic import BaseModel, Field
 
@@ -40,6 +43,19 @@ from ..engines.rea_engine import (
     generate_amoja_rea_explanation,
     validate_rea_target,
     generate_rea_forensic_report
+)
+from ..engines.file_explorer import (
+    get_active_permitted_folders,
+    authorize_folder,
+    revoke_folder_authorization,
+    validate_and_resolve_path,
+    search_files,
+    extract_document_text,
+    prepare_document_for_ai,
+    summarize_extracted_document,
+    scan_file_security,
+    find_duplicate_files,
+    is_system_or_sensitive_path
 )
 
 
@@ -568,6 +584,653 @@ TOOL_REGISTRY: Dict[str, Dict[str, Any]] = {
             "analysis_id": {"type": "string", "description": "Investigation ID or SHA-256 hash of the analyzed target"}
         },
         "allowed_roles": ["admin", "security_analyst", "operator", "auditor"]
+    },
+    "browser_get_active_tab": {
+        "description": "Inspect the currently active Google Chrome browser tab, including URL, page title, and connection status.",
+        "category": "browser_agent",
+        "parameters": {},
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor"]
+    },
+    "browser_read_page_content": {
+        "description": "Safely read and extract sanitized readable text from the current active tab in Google Chrome.",
+        "category": "browser_agent",
+        "parameters": {
+            "max_length": {"type": "integer", "description": "Maximum characters to extract", "default": 8000}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor"]
+    },
+    "browser_summarize_active_tab": {
+        "description": "Extract and produce a concise, structured summary of the webpage currently active in Google Chrome.",
+        "category": "browser_agent",
+        "parameters": {},
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor"]
+    },
+    "browser_navigate": {
+        "description": "Navigate the active Chrome tab to an approved target URL or perform a web search.",
+        "category": "browser_agent",
+        "parameters": {
+            "target_url": {"type": "string", "description": "Target website URL or search query"}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator"]
+    },
+    "browser_capture_screenshot": {
+        "description": "Request a visual capture of the active Chrome viewport. Requires human-in-the-loop approval before capture.",
+        "category": "sensitive_action",
+        "parameters": {},
+        "allowed_roles": ["admin", "security_analyst", "operator"]
+    },
+    "browser_close_tab": {
+        "description": "Close the currently active Chrome tab. Requires human operator approval.",
+        "category": "sensitive_action",
+        "parameters": {},
+        "allowed_roles": ["admin", "operator"]
+    },
+    "gmail_get_status": {
+        "description": "Check Google Gmail integration status, connected account address, and unread/threat metrics.",
+        "category": "gmail_agent",
+        "parameters": {},
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor"]
+    },
+    "gmail_list_inbox": {
+        "description": "Retrieve recent emails from the connected Gmail inbox with filtering for unread messages.",
+        "category": "gmail_agent",
+        "parameters": {
+            "unread_only": {"type": "boolean", "description": "Only return unread emails", "default": False},
+            "limit": {"type": "integer", "description": "Maximum number of emails to retrieve", "default": 10}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor"]
+    },
+    "gmail_read_email": {
+        "description": "Read and inspect a specific email by ID, including sender, subject, DLP-sanitized body, and threat assessment.",
+        "category": "gmail_agent",
+        "parameters": {
+            "email_id": {"type": "string", "description": "Unique identifier of the email message"}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor"]
+    },
+    "gmail_summarize_emails": {
+        "description": "Generate an AI executive summary and action items from unread or recent Gmail inbox messages.",
+        "category": "gmail_agent",
+        "parameters": {
+            "max_emails": {"type": "integer", "description": "Number of recent emails to include in synthesis", "default": 5}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor"]
+    },
+    "gmail_search_emails": {
+        "description": "Search connected Gmail account messages by keyword query, sender, subject, or invoice presence.",
+        "category": "gmail_agent",
+        "parameters": {
+            "query": {"type": "string", "description": "Search term across sender, subject, or content", "default": ""},
+            "sender": {"type": "string", "description": "Filter by sender email or name", "default": ""},
+            "has_invoice": {"type": "boolean", "description": "Filter for emails with invoices or payment requests", "default": False}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor"]
+    },
+    "gmail_detect_phishing": {
+        "description": "Scan Gmail inbox for suspicious emails, phishing links, spoofed senders, and high-risk attachments.",
+        "category": "gmail_agent",
+        "parameters": {
+            "min_risk": {"type": "integer", "description": "Minimum phishing risk score threshold (0-100)", "default": 40}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor"]
+    },
+    "gmail_draft_reply": {
+        "description": "Compose and save a draft reply to an email safely in Gmail without sending it.",
+        "category": "gmail_agent",
+        "parameters": {
+            "recipient": {"type": "string", "description": "Recipient email address"},
+            "subject": {"type": "string", "description": "Email subject line"},
+            "body": {"type": "string", "description": "Draft response body content"},
+            "thread_id": {"type": "string", "description": "Optional Gmail thread ID to link the draft", "default": ""}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator"]
+    },
+    "gmail_send_email": {
+        "description": "Transmit an outbound email to a recipient. Mandatory Human-in-the-Loop authorization required before dispatch.",
+        "category": "sensitive_action",
+        "parameters": {
+            "recipient": {"type": "string", "description": "Destination email address"},
+            "subject": {"type": "string", "description": "Email subject"},
+            "body": {"type": "string", "description": "Email message content"},
+            "thread_id": {"type": "string", "description": "Optional thread ID", "default": ""}
+        },
+        "allowed_roles": ["admin", "operator"]
+    },
+    "file_explorer_search_files": {
+        "description": "Search files in authorized folders with filters for filename, extension, size, and modification date.",
+        "category": "file_explorer",
+        "parameters": {
+            "query": {"type": "string", "description": "Search keyword matching filenames", "default": ""},
+            "extension": {"type": "string", "description": "File extension filter (e.g. .pdf, .docx, .csv, .txt)", "default": ""},
+            "min_size_bytes": {"type": "integer", "description": "Minimum file size in bytes", "default": 0},
+            "max_size_bytes": {"type": "integer", "description": "Maximum file size in bytes", "default": 0},
+            "folder_id": {"type": "string", "description": "Optional specific permitted folder ID to search in", "default": ""},
+            "limit": {"type": "integer", "description": "Maximum number of files to return (1-50)", "default": 20}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor", "user"]
+    },
+    "file_explorer_read_document": {
+        "description": "Read and safely extract text from an authorized document (TXT, CSV, PDF, DOCX, XLSX). Zero-Trust path validation and size limits enforced.",
+        "category": "file_explorer",
+        "parameters": {
+            "file_path": {"type": "string", "description": "Path to document within an authorized folder"},
+            "max_chars": {"type": "integer", "description": "Maximum characters to extract", "default": 20000}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor", "user"]
+    },
+    "file_explorer_summarize_document": {
+        "description": "Extract document text, redact sensitive secrets using DLP, and generate an AI executive summary with action items.",
+        "category": "file_explorer",
+        "parameters": {
+            "file_path": {"type": "string", "description": "Path to target document inside an authorized folder"},
+            "max_chars": {"type": "integer", "description": "Maximum characters to process", "default": 50000}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor", "user"]
+    },
+    "file_explorer_find_duplicates": {
+        "description": "Find duplicate files in authorized folders using size grouping and SHA-256 hash collision matching. Strictly read-only; no files are modified or deleted.",
+        "category": "file_explorer",
+        "parameters": {
+            "folder_id": {"type": "string", "description": "Optional specific permitted folder ID to scan", "default": ""},
+            "min_size_bytes": {"type": "integer", "description": "Minimum file size in bytes to check for duplicates", "default": 1}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor", "user"]
+    },
+    "file_explorer_scan_file_security": {
+        "description": "Inspect a file for security threats: computes SHA-256 and Shannon entropy, detects masquerading and double extensions, and reports YARA / ClamAV availability.",
+        "category": "file_explorer",
+        "parameters": {
+            "file_path": {"type": "string", "description": "Path to file inside an authorized folder"}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor", "user"]
+    },
+    "file_explorer_organize_folder": {
+        "description": "Analyze folder contents and generate a structured categorization plan (Documents, Spreadsheets, Media, Archives, Code) without moving or deleting any files automatically. Creates an approval request for operator review if execution is desired.",
+        "category": "file_explorer",
+        "parameters": {
+            "folder_path": {"type": "string", "description": "Path to folder inside an authorized directory", "default": ""},
+            "folder_id": {"type": "string", "description": "Optional specific permitted folder ID", "default": ""},
+            "create_approval_request": {"type": "boolean", "description": "Whether to generate an official approval ticket for the reorganization plan", "default": False}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor", "user"]
+    },
+    "file_explorer_manage_folder_permission": {
+        "description": "List permitted folders, request new folder authorization, or revoke existing authorization. Permission modifications require explicit user confirmation.",
+        "category": "file_explorer",
+        "parameters": {
+            "action": {"type": "string", "description": "Action to perform: 'list', 'authorize', or 'revoke'", "default": "list"},
+            "folder_path": {"type": "string", "description": "Folder path to authorize (required if action='authorize')", "default": ""},
+            "display_name": {"type": "string", "description": "Display name for folder (optional)", "default": ""},
+            "access_scope": {"type": "string", "description": "Access scope: 'read_only' or 'read_write'", "default": "read_only"},
+            "folder_id": {"type": "string", "description": "Folder ID to revoke (required if action='revoke')", "default": ""},
+            "confirmed": {"type": "boolean", "description": "Explicit confirmation for authorization or revocation", "default": False}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor", "user"]
+    },
+    "orchestrator_create_task": {
+        "description": "Create and execute an intelligent multi-agent task coordinated by AMOJA AI across specialized agents (Windows Laptop, Chrome Browser, Gmail, File Explorer, Cybersecurity, Network Intelligence, System Monitoring). Automatically resolves dependencies and pauses on sensitive actions for approval.",
+        "category": "orchestration",
+        "parameters": {
+            "objective": {"type": "string", "description": "High-level goal or task description in natural language", "default": ""},
+            "auto_execute": {"type": "boolean", "description": "Whether to begin step execution immediately", "default": True}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor", "user"]
+    },
+    "orchestrator_list_agents": {
+        "description": "List all specialized agents in the AMOJA AI orchestrator registry, their health status, capabilities, and permissions.",
+        "category": "orchestration",
+        "parameters": {},
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor", "user"]
+    },
+    "calendar_get_schedule": {
+        "description": "Retrieve user calendar events for today, weekly, or monthly schedule across authorized Google or Outlook accounts.",
+        "category": "productivity",
+        "parameters": {
+            "view": {"type": "string", "description": "Schedule range: 'today', 'week', or 'month'", "default": "today"},
+            "query": {"type": "string", "description": "Optional keyword search filter", "default": ""},
+            "timezone": {"type": "string", "description": "Timezone identifier", "default": "Asia/Kolkata"}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor", "user"]
+    },
+    "calendar_create_event": {
+        "description": "Schedule a new calendar event. Requires explicit user confirmation and checks scheduling conflicts.",
+        "category": "sensitive_action",
+        "parameters": {
+            "title": {"type": "string", "description": "Event title"},
+            "start_time": {"type": "string", "description": "ISO start datetime"},
+            "end_time": {"type": "string", "description": "ISO end datetime"},
+            "confirmed": {"type": "boolean", "description": "Explicit user confirmation", "default": False}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "user"]
+    },
+    "reminder_create_smart": {
+        "description": "Create a persistent timezone-aware and optionally recurring smart reminder with duplicate prevention.",
+        "category": "productivity",
+        "parameters": {
+            "title": {"type": "string", "description": "Reminder title"},
+            "due_time": {"type": "string", "description": "Due time string (e.g. '7 PM', 'Tomorrow', ISO timestamp)", "default": "Soon"},
+            "recurrence_rule": {"type": "string", "description": "NONE, DAILY, WEEKLY, MONTHLY", "default": "NONE"},
+            "timezone": {"type": "string", "description": "Timezone name", "default": "Asia/Kolkata"}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor", "user"]
+    },
+    "task_daily_summary": {
+        "description": "Retrieve daily summary of pending, critical, high, and overdue personal tasks.",
+        "category": "productivity",
+        "parameters": {},
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor", "user"]
+    },
+    "email_summarize_unread": {
+        "description": "Summarize and categorize unread emails from authorized Gmail accounts.",
+        "category": "productivity",
+        "parameters": {
+            "limit": {"type": "integer", "description": "Max unread emails to review", "default": 10}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor", "user"]
+    },
+    "workflow_run_automation": {
+        "description": "Execute a reusable productivity automation workflow (DAILY_MORNING_BRIEFING, MEETING_PREP, FOLLOW_UP_WORKFLOW) with explicit consent.",
+        "category": "productivity",
+        "parameters": {
+            "workflow_type": {"type": "string", "description": "DAILY_MORNING_BRIEFING, MEETING_PREP, or FOLLOW_UP_WORKFLOW"},
+            "user_consent": {"type": "boolean", "description": "Explicit user consent", "default": False}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "user"]
+    },
+    "knowledge_search": {
+        "description": "Search the user's authorized Knowledge Base using Hybrid RAG (vector semantic similarity + keyword matching) with strict per-user isolation and source citations.",
+        "category": "knowledge",
+        "parameters": {
+            "query": {"type": "string", "description": "Search query or question"},
+            "mode": {"type": "string", "description": "hybrid, semantic, or keyword", "default": "hybrid"},
+            "top_k": {"type": "integer", "description": "Number of chunks to retrieve", "default": 5}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor", "user"]
+    },
+    "knowledge_add_document": {
+        "description": "Ingest and index an authorized document (PDF, DOCX, TXT, MD, CSV, XLSX) or research text into the Knowledge Base with DLP redaction and prompt-injection filtering.",
+        "category": "knowledge",
+        "parameters": {
+            "title": {"type": "string", "description": "Document title", "default": ""},
+            "source_type": {"type": "string", "description": "FILE, NOTE, WEB_ARTICLE, or TEXT", "default": "TEXT"},
+            "source_path": {"type": "string", "description": "Authorized file path (if source_type='FILE')", "default": ""},
+            "raw_content": {"type": "string", "description": "Text content (if source_type!='FILE')", "default": ""},
+            "collection_name": {"type": "string", "description": "Collection name", "default": "General"},
+            "tags": {"type": "array", "description": "List of tags", "default": []}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "user"]
+    },
+    "knowledge_remove_document": {
+        "description": "Remove an indexed document from the Knowledge Base and permanently delete its vector chunks.",
+        "category": "knowledge",
+        "parameters": {
+            "doc_id": {"type": "string", "description": "Document ID to remove"}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "user"]
+    },
+    "knowledge_summarize_document": {
+        "description": "Summarize an indexed Knowledge Base document with section references and citations.",
+        "category": "knowledge",
+        "parameters": {
+            "doc_id": {"type": "string", "description": "Indexed document ID"}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor", "user"]
+    },
+    "knowledge_compare_documents": {
+        "description": "Compare two authorized Knowledge Base documents side by side, highlighting shared concepts and distinct differences.",
+        "category": "knowledge",
+        "parameters": {
+            "doc_id_1": {"type": "string", "description": "First document ID"},
+            "doc_id_2": {"type": "string", "description": "Second document ID"}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor", "user"]
+    },
+    "knowledge_create_note": {
+        "description": "Create or edit an intelligent study/research note with overwrite confirmation protection and DLP sanitization.",
+        "category": "knowledge",
+        "parameters": {
+            "title": {"type": "string", "description": "Note title"},
+            "content": {"type": "string", "description": "Note body content"},
+            "tags": {"type": "array", "description": "Tags list", "default": []},
+            "note_id": {"type": "integer", "description": "Optional existing note ID to edit"},
+            "overwrite_confirmed": {"type": "boolean", "description": "Confirm overwriting existing note", "default": False}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "user"]
+    },
+    "knowledge_search_notes": {
+        "description": "Search the user's saved research and study notes.",
+        "category": "knowledge",
+        "parameters": {
+            "query": {"type": "string", "description": "Search keyword", "default": ""}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor", "user"]
+    },
+    "learning_create_study_plan": {
+        "description": "Create an adaptive multi-day study plan with scheduled spaced-revision sessions.",
+        "category": "learning",
+        "parameters": {
+            "topic": {"type": "string", "description": "Subject or topic to study"},
+            "duration_days": {"type": "integer", "description": "Number of days (1-30)", "default": 7},
+            "goal": {"type": "string", "description": "Learning objective", "default": "Master core concepts"},
+            "doc_id": {"type": "string", "description": "Optional KB document ID to base schedule on", "default": ""}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor", "user"]
+    },
+    "learning_generate_quiz": {
+        "description": "Generate MCQs, short-answer, or long-answer quiz questions from Knowledge Base documents or a topic.",
+        "category": "learning",
+        "parameters": {
+            "topic": {"type": "string", "description": "Quiz topic", "default": "Knowledge Assessment"},
+            "doc_id": {"type": "string", "description": "Optional KB document ID", "default": ""},
+            "question_type": {"type": "string", "description": "mcq, short, or long", "default": "mcq"},
+            "count": {"type": "integer", "description": "Number of questions (1-30)", "default": 5}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor", "user"]
+    },
+    "learning_generate_flashcards": {
+        "description": "Generate question-answer flashcards with SM-2 spaced-repetition tracking.",
+        "category": "learning",
+        "parameters": {
+            "topic": {"type": "string", "description": "Topic for flashcards", "default": "Concept Review"},
+            "doc_id": {"type": "string", "description": "Optional KB document ID", "default": ""},
+            "count": {"type": "integer", "description": "Number of flashcards", "default": 5}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor", "user"]
+    },
+    "learning_track_progress": {
+        "description": "Retrieve learning progress analytics including completed/pending topics, quiz scores, and topics needing revision.",
+        "category": "learning",
+        "parameters": {},
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor", "user"]
+    },
+    "personalization_manage": {
+        "description": "View or update user personalization settings (preferred language, response style, AI provider/model, quiet hours, enabled agents, goals, or master disable).",
+        "category": "autonomous",
+        "parameters": {
+            "action": {"type": "string", "description": "get, update, or reset", "default": "get"},
+            "updates": {"type": "object", "description": "Preference fields to update", "default": {}}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "user"]
+    },
+    "autonomous_create_task": {
+        "description": "Create and optionally schedule a long-running autonomous task assigned to a verified agent with explicit user consent.",
+        "category": "autonomous",
+        "parameters": {
+            "objective": {"type": "string", "description": "User objective"},
+            "selected_agent_id": {"type": "string", "description": "Verified agent ID", "default": "agent-windows-laptop"},
+            "schedule_interval_minutes": {"type": "integer", "description": "Optional interval in minutes", "default": 0},
+            "user_consent": {"type": "boolean", "description": "Explicit user activation consent", "default": False}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "user"]
+    },
+    "autonomous_manage_task": {
+        "description": "Manage lifecycle of autonomous tasks or pause/resume background automations.",
+        "category": "autonomous",
+        "parameters": {
+            "action": {"type": "string", "description": "list, pause, resume, cancel, or pause_all", "default": "list"},
+            "task_id": {"type": "string", "description": "Target task ID", "default": ""}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "user"]
+    },
+    "proactive_monitor_manage": {
+        "description": "Configure opt-in proactive intelligence monitoring rules (SECURITY_ADVISORY, OVERDUE_TASK, APPROACHING_MEETING, SOFTWARE_UPDATE, SERVICE_HEALTH, FOLLOW_UP_DUE) with explicit consent.",
+        "category": "autonomous",
+        "parameters": {
+            "category": {"type": "string", "description": "Monitoring category", "default": "SECURITY_ADVISORY"},
+            "title": {"type": "string", "description": "Human-readable monitor label", "default": "Security Advisory Monitor"},
+            "frequency_minutes": {"type": "integer", "description": "Check frequency in minutes", "default": 30},
+            "user_consent": {"type": "boolean", "description": "Explicit activation consent", "default": False}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "user"]
+    },
+    "workflow_builder_manage": {
+        "description": "Create or run an autonomous multi-step workflow template (DAILY_SECURITY_BRIEFING, PROJECT_FOLLOW_UP, LAPTOP_SECURITY_REPORT) with explicit user consent.",
+        "category": "autonomous",
+        "parameters": {
+            "template_key": {"type": "string", "description": "Template key or CUSTOM", "default": "DAILY_SECURITY_BRIEFING"},
+            "name": {"type": "string", "description": "Workflow name", "default": "Daily Security Briefing"},
+            "user_consent": {"type": "boolean", "description": "Explicit activation consent", "default": False}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "user"]
+    },
+    "multi_agent_security_report": {
+        "description": "Collaborate across Windows Endpoint, Network Intelligence, and Cybersecurity Analysis agents to produce an audited device security report.",
+        "category": "autonomous",
+        "parameters": {
+            "target_label": {"type": "string", "description": "Target device label", "default": "Local Windows Laptop"}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator"]
+    },
+    "defense_posture_scan": {
+        "description": "Run unified Stage 16 Defense Center telemetry scan (process, network, firewall, file scans, auth events) on an authorized device with explainable risk scoring.",
+        "category": "defense",
+        "parameters": {
+            "device_id": {"type": "string", "description": "Optional enrolled authorized device ID", "default": ""}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator"]
+    },
+    "defense_investigate_threats": {
+        "description": "Retrieve correlated multi-signal security threat cases and forensic evidence chains from the Defense Center.",
+        "category": "defense",
+        "parameters": {
+            "device_id": {"type": "string", "description": "Optional device ID filter", "default": ""}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor"]
+    },
+    "defense_stage_mitigation": {
+        "description": "Stage a defensive mitigation (STAGE_PROCESS_TERMINATE, STAGE_FILE_QUARANTINE, STAGE_FIREWALL_RULE, STAGE_DEVICE_ISOLATION, STAGE_AGENT_CONTAINMENT) into the Human-in-the-Loop approvals queue without executing automatically.",
+        "category": "defense",
+        "parameters": {
+            "action_type": {"type": "string", "description": "Mitigation action type"},
+            "target": {"type": "string", "description": "Target PID, path, port, or agent ID"},
+            "reason": {"type": "string", "description": "Justification for operator review", "default": "Threat mitigation staged by analyst"},
+            "correlation_id": {"type": "string", "description": "Optional correlated case ID", "default": ""}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator"]
+    },
+    "defense_explain_risk": {
+        "description": "Explain weighted risk factors and evidence confidence for a correlated threat case or enrolled endpoint.",
+        "category": "defense",
+        "parameters": {
+            "correlation_id": {"type": "string", "description": "Optional correlation ID", "default": ""},
+            "device_id": {"type": "string", "description": "Optional device ID", "default": ""}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor"]
+    },
+    "security_get_alerts": {
+        "description": "Retrieve active endpoint, firewall, and correlated Defense Center security alerts.",
+        "category": "defense",
+        "parameters": {
+            "device_id": {"type": "string", "description": "Optional enrolled device ID", "default": ""}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor"]
+    },
+    "security_analyze_process": {
+        "description": "Analyze process behavior, path, parent-child chain, hashes, and socket activity with explainable risk rationale.",
+        "category": "defense",
+        "parameters": {
+            "device_id": {"type": "string", "description": "Enrolled device ID", "default": ""},
+            "pid": {"type": "integer", "description": "Optional process PID", "default": 0}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor"]
+    },
+    "security_analyze_connection": {
+        "description": "Analyze outbound/listening network connections against threat indicators and port heuristics.",
+        "category": "defense",
+        "parameters": {
+            "device_id": {"type": "string", "description": "Enrolled device ID", "default": ""},
+            "remote_ip": {"type": "string", "description": "Optional IP filter", "default": ""}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor"]
+    },
+    "security_correlate_events": {
+        "description": "Correlate process, network, file, and system telemetry events into multi-signal threat cases with confidence and evidence references.",
+        "category": "defense",
+        "parameters": {
+            "device_id": {"type": "string", "description": "Enrolled device ID", "default": ""}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator"]
+    },
+    "security_generate_incident_report": {
+        "description": "Generate an explainable SOC incident summary detailing what happened, why it is suspicious, evidence, severity, and next steps.",
+        "category": "defense",
+        "parameters": {
+            "incident_id": {"type": "integer", "description": "Incident ID", "default": 0}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor"]
+    },
+    "security_recommend_remediation": {
+        "description": "Generate controlled non-destructive remediation recommendations with expected impact.",
+        "category": "defense",
+        "parameters": {
+            "device_id": {"type": "string", "description": "Enrolled device ID", "default": ""}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator"]
+    },
+    "security_request_defensive_action": {
+        "description": "Stage a defensive action requiring explicit human approval and policy revalidation prior to execution.",
+        "category": "defense",
+        "parameters": {
+            "action_type": {"type": "string", "description": "Defensive action type"},
+            "target": {"type": "string", "description": "Target PID, indicator, file path, or device ID"},
+            "reason": {"type": "string", "description": "Justification for operator review", "default": "AMOJA AI analyst escalation"}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator"]
+    },
+    "security_behavioral_baseline_status": {
+        "description": "Inspect or initialize Stage 17 behavioral baseline metrics (normal processes, ports, IPs, firewall baseline, sample count) for an authorized device.",
+        "category": "defense",
+        "parameters": {
+            "device_id": {"type": "string", "description": "Optional enrolled authorized device ID", "default": ""},
+            "rebuild": {"type": "boolean", "description": "If true, learn/update baseline from healthy authorized telemetry", "default": False}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor"]
+    },
+    "security_detect_behavioral_anomalies": {
+        "description": "Detect explainable multi-domain behavioral anomalies relative to baseline with false-positive attenuation and strict Observed vs Heuristic vs AI separation.",
+        "category": "defense",
+        "parameters": {
+            "device_id": {"type": "string", "description": "Optional enrolled device ID", "default": ""}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator"]
+    },
+    "security_correlate_attack_chains": {
+        "description": "Correlate behavioral anomalies across domains into multi-stage attack chains with evidence-backed MITRE ATT&CK tactic and technique mappings.",
+        "category": "defense",
+        "parameters": {
+            "device_id": {"type": "string", "description": "Optional enrolled device ID", "default": ""}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator"]
+    },
+    "security_investigate_incident": {
+        "description": "Retrieve comprehensive Stage 17 incident investigation dossier including timeline, entity relationships, MITRE mappings, and remediation recommendations.",
+        "category": "defense",
+        "parameters": {
+            "incident_id": {"type": "integer", "description": "Optional incident ID (defaults to latest incident)", "default": 0}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor"]
+    },
+    "security_trigger_safe_ir_playbook": {
+        "description": "Inspect IR playbooks or trigger safe triage steps while staging any sensitive containment actions behind explicit human operator approval.",
+        "category": "defense",
+        "parameters": {
+            "playbook_id": {"type": "integer", "description": "Playbook ID to run (0 lists configured playbooks & executions)", "default": 0},
+            "device_id": {"type": "string", "description": "Optional target device ID", "default": ""},
+            "incident_id": {"type": "integer", "description": "Optional incident ID", "default": 0},
+            "target_indicator": {"type": "string", "description": "Optional target indicator", "default": ""}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator"]
+    },
+    "network_intel_lookup_ip": {
+        "description": "Inspect authentic reputation intelligence, threat score, ASN, and geographic attribution for an IP or domain with zero fabrication.",
+        "category": "defense",
+        "parameters": {
+            "indicator": {"type": "string", "description": "IP address or domain name to inspect"}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor"]
+    },
+    "network_analyze_traffic_anomalies": {
+        "description": "Detect network beaconing regularity, connection rate bursts, and unexpected port anomalies across authorized endpoint flows.",
+        "category": "defense",
+        "parameters": {
+            "device_id": {"type": "string", "description": "Optional device ID filter", "default": ""}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator"]
+    },
+    "network_trace_attack_path": {
+        "description": "Reconstruct multi-hop lateral movement pivot paths and external C2 egress trajectories across the network.",
+        "category": "defense",
+        "parameters": {
+            "device_id": {"type": "string", "description": "Optional target device ID", "default": ""}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator"]
+    },
+    "network_investigate_dns_behavior": {
+        "description": "Analyze DNS query volume, Shannon entropy outliers, and Domain Generation Algorithm (DGA) anomalous requests.",
+        "category": "defense",
+        "parameters": {
+            "device_id": {"type": "string", "description": "Optional device ID filter", "default": ""}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor"]
+    },
+    "network_stage_traffic_mitigation": {
+        "description": "Stage a network defensive mitigation (BLOCK_MALICIOUS_INDICATOR or STAGE_FIREWALL_RULE) into the operator approvals queue without auto-executing.",
+        "category": "defense",
+        "parameters": {
+            "target": {"type": "string", "description": "Target IP, domain, or port"},
+            "action_type": {"type": "string", "description": "BLOCK_MALICIOUS_INDICATOR or STAGE_FIREWALL_RULE", "default": "BLOCK_MALICIOUS_INDICATOR"},
+            "reason": {"type": "string", "description": "Justification for operator approval", "default": "AMOJA AI Network Analyst escalation"},
+            "device_id": {"type": "string", "description": "Optional enrolled device ID", "default": ""}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator"]
+    },
+    # Stage 19: Multi-Device Management & Secure Remote Access
+    "device_fleet_inventory": {
+        "description": "Query multi-device fleet inventory, online/offline counts, posture scores, and group filters.",
+        "category": "device_management",
+        "parameters": {
+            "group": {"type": "string", "description": "Optional device group filter (e.g. Engineering, Finance, Servers)", "default": ""},
+            "compliance_status": {"type": "string", "description": "Filter by COMPLIANT, WARNING, or NON_COMPLIANT", "default": ""},
+            "search": {"type": "string", "description": "Search keyword for device name, hostname, or IP", "default": ""}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor"]
+    },
+    "device_evaluate_zero_trust_posture": {
+        "description": "Evaluate an enrolled Windows endpoint's security posture score (0-100) and verify Zero Trust access to a target resource.",
+        "category": "device_management",
+        "parameters": {
+            "device_id": {"type": "string", "description": "Target device ID (e.g. dev-win11-01)"},
+            "resource_name": {"type": "string", "description": "Resource to evaluate access for (e.g. prod-k8s-cluster, internal-git-repos)", "default": "internal-git-repos"}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor"]
+    },
+    "device_stage_remote_command": {
+        "description": "Stage a whitelisted remote diagnostic or triage task on an endpoint (RUN_DIAGNOSTIC_TRIAGE, GATHER_SYSTEM_LOGS, FLUSH_DNS_CACHE, RESTART_SECURITY_AGENT, AUDIT_NETWORK_ADAPTERS).",
+        "category": "device_management",
+        "parameters": {
+            "device_id": {"type": "string", "description": "Target device ID"},
+            "command_type": {"type": "string", "description": "Whitelisted command type", "default": "RUN_DIAGNOSTIC_TRIAGE"},
+            "parameters": {"type": "object", "description": "Optional command parameters", "default": {}}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator"]
+    },
+    "device_correlate_cross_device_threats": {
+        "description": "Analyze cross-device threat campaigns across the fleet (shared malware hashes, coordinated C2 beaconing, multi-hop pivots).",
+        "category": "device_management",
+        "parameters": {
+            "status": {"type": "string", "description": "Filter by OPEN or RESOLVED", "default": "OPEN"}
+        },
+        "allowed_roles": ["admin", "security_analyst", "operator", "auditor"]
+    },
+    "device_execute_lifecycle_action": {
+        "description": "Execute a controlled lifecycle action on an endpoint: PAUSE, RESUME, DISCONNECT, REVOKE, or issue a RE-ENROLL challenge.",
+        "category": "device_management",
+        "parameters": {
+            "device_id": {"type": "string", "description": "Target device ID"},
+            "action": {"type": "string", "description": "Action: PAUSE, RESUME, DISCONNECT, REVOKE, or RE-ENROLL"},
+            "reason": {"type": "string", "description": "Operator justification", "default": "Operator initiated lifecycle change"}
+        },
+        "allowed_roles": ["admin", "operator"]
     }
 }
 
@@ -1659,6 +2322,1481 @@ def execute_rea_generate_report(db: sqlite3.Connection, params: Dict[str, Any]) 
         "report": report
     }
 
+# --- Chrome Browser Agent Tool Implementations ---
+
+def execute_browser_get_active_tab(db: sqlite3.Connection, params: Dict[str, Any]) -> Dict[str, Any]:
+    session = db.execute(
+        "SELECT * FROM browser_sessions WHERE status IN ('CONNECTED', 'PAUSED') ORDER BY last_heartbeat DESC LIMIT 1"
+    ).fetchone()
+    if not session:
+        return {
+            "connected": False,
+            "message": "Chrome Browser Agent is not connected. Ensure the AgentShield Chrome extension is running."
+        }
+    tab = db.execute(
+        "SELECT * FROM browser_tab_state WHERE session_id=? ORDER BY updated_at DESC LIMIT 1",
+        (session["id"],)
+    ).fetchone()
+    if not tab:
+        tab = db.execute("SELECT * FROM browser_tab_state ORDER BY updated_at DESC LIMIT 1").fetchone()
+    if not tab:
+        return {
+            "connected": True,
+            "session_id": session["id"],
+            "browser": f"{session['browser_name']} {session['browser_version']}",
+            "message": "Chrome extension is connected, but no active tab is currently selected."
+        }
+    return {
+        "connected": True,
+        "session_id": session["id"],
+        "browser": f"{session['browser_name']} {session['browser_version']}",
+        "tab_id": tab["tab_id"],
+        "title": tab["title"],
+        "url": tab["url"],
+        "domain": tab["domain"],
+        "is_incognito": bool(tab["is_incognito"]),
+        "updated_at": tab["updated_at"]
+    }
+
+def execute_browser_read_page_content(db: sqlite3.Connection, params: Dict[str, Any]) -> Dict[str, Any]:
+    max_length = int(params.get("max_length", 8000))
+    cache = db.execute(
+        "SELECT * FROM browser_page_cache ORDER BY captured_at DESC LIMIT 1"
+    ).fetchone()
+    active_tab = db.execute(
+        "SELECT * FROM browser_tab_state ORDER BY updated_at DESC LIMIT 1"
+    ).fetchone()
+
+    if cache and active_tab and cache["url"] == active_tab["url"]:
+        text = cache["page_text_extracted"][:max_length]
+        return {
+            "status": "SUCCESS",
+            "url": cache["url"],
+            "domain": cache["domain"],
+            "title": cache["page_title"],
+            "selected_text": cache["selected_text"],
+            "text": text,
+            "length": len(text),
+            "captured_at": cache["captured_at"]
+        }
+
+    # Queue read_page action for extension to ingest immediately
+    action_uuid = f"act-{uuid.uuid4().hex[:12]}"
+    now = now_iso()
+    db.execute(
+        """INSERT INTO browser_actions (
+            action_uuid, action_type, target_url, params_json, status, requires_approval, created_at
+        ) VALUES (?, 'read_page', ?, '{}', 'APPROVED', 0, ?)""",
+        (action_uuid, active_tab["url"] if active_tab else None, now)
+    )
+
+    if cache:
+        text = cache["page_text_extracted"][:max_length]
+        return {
+            "status": "CACHED",
+            "url": cache["url"],
+            "domain": cache["domain"],
+            "title": cache["page_title"],
+            "selected_text": cache["selected_text"],
+            "text": text,
+            "length": len(text),
+            "captured_at": cache["captured_at"],
+            "refresh_action_queued": action_uuid
+        }
+
+    return {
+        "status": "ACTION_QUEUED",
+        "action_uuid": action_uuid,
+        "message": "Queued page read request with Chrome Extension. Webpage content will be available shortly."
+    }
+
+def execute_browser_summarize_active_tab(db: sqlite3.Connection, params: Dict[str, Any]) -> Dict[str, Any]:
+    page_data = execute_browser_read_page_content(db, {"max_length": 10000})
+    if not page_data.get("text"):
+        return {
+            "status": "UNAVAILABLE",
+            "message": page_data.get("message", "No readable content currently available on active tab.")
+        }
+
+    text = page_data["text"]
+    title = page_data.get("title", "Active Webpage")
+    url = page_data.get("url", "")
+    domain = page_data.get("domain", "")
+
+    lines = [line.strip() for line in text.split("\n") if len(line.strip()) > 30][:6]
+    key_points = lines if lines else [text[:300]]
+
+    return {
+        "status": "SUCCESS",
+        "title": title,
+        "url": url,
+        "domain": domain,
+        "word_count": len(text.split()),
+        "key_takeaways": key_points,
+        "preview": text[:500] + "..." if len(text) > 500 else text,
+        "summary": f"Webpage Summary for '{title}' ({domain}): The page contains approximately {len(text.split())} words. Key observations: {', '.join(key_points[:2]) if key_points else 'General content'}."
+    }
+
+def execute_browser_navigate(db: sqlite3.Connection, params: Dict[str, Any]) -> Dict[str, Any]:
+    target_url = (params.get("target_url") or "").strip()
+    if not target_url:
+        return {"error": "Target URL cannot be empty.", "success": False}
+
+    for bad in ["javascript:", "data:", "vbscript:", "file:"]:
+        if target_url.lower().startswith(bad):
+            return {"error": f"Security violation: Scheme '{bad}' is forbidden.", "success": False}
+
+    if not (target_url.startswith("http://") or target_url.startswith("https://")):
+        encoded = urllib.parse.quote_plus(target_url)
+        target_url = f"https://www.google.com/search?q={encoded}"
+
+    action_uuid = f"act-{uuid.uuid4().hex[:12]}"
+    now = now_iso()
+    db.execute(
+        """INSERT INTO browser_actions (
+            action_uuid, action_type, target_url, params_json, status, requires_approval, created_at
+        ) VALUES (?, 'navigate', ?, '{}', 'APPROVED', 0, ?)""",
+        (action_uuid, target_url, now)
+    )
+
+    return {
+        "status": "QUEUED",
+        "action_uuid": action_uuid,
+        "target_url": target_url,
+        "message": f"Navigation to '{target_url}' queued for Chrome extension."
+    }
+
+def execute_browser_capture_screenshot(db: sqlite3.Connection, params: Dict[str, Any]) -> Dict[str, Any]:
+    action_uuid = f"act-{uuid.uuid4().hex[:12]}"
+    now = now_iso()
+    cursor = db.execute(
+        """INSERT INTO approvals (
+            agent_id, action, target, payload, reason, risk_score, status, created_at
+        ) VALUES ('amoja-browser-agent', 'BROWSER_SCREENSHOT', 'active_tab', '{}', 'Capture visual screenshot of Chrome active viewport', 75, 'PENDING', ?)""",
+        (now,)
+    )
+    approval_id = cursor.lastrowid
+    db.execute(
+        """INSERT INTO browser_actions (
+            action_uuid, action_type, target_url, params_json, status, requires_approval, approval_id, created_at
+        ) VALUES (?, 'screenshot', 'active_tab', '{}', 'PENDING_APPROVAL', 1, ?, ?)""",
+        (action_uuid, approval_id, now)
+    )
+
+    return {
+        "status": "APPROVAL_REQUIRED",
+        "action_uuid": action_uuid,
+        "approval_id": approval_id,
+        "message": f"Screenshot of Chrome viewport requires human authorization. Approval request #{approval_id} created in AgentShield approvals queue."
+    }
+
+def execute_browser_close_tab(db: sqlite3.Connection, params: Dict[str, Any]) -> Dict[str, Any]:
+    action_uuid = f"act-{uuid.uuid4().hex[:12]}"
+    now = now_iso()
+    cursor = db.execute(
+        """INSERT INTO approvals (
+            agent_id, action, target, payload, reason, risk_score, status, created_at
+        ) VALUES ('amoja-browser-agent', 'BROWSER_CLOSE_TAB', 'active_tab', '{}', 'Close the currently active Chrome tab', 60, 'PENDING', ?)""",
+        (now,)
+    )
+    approval_id = cursor.lastrowid
+    db.execute(
+        """INSERT INTO browser_actions (
+            action_uuid, action_type, target_url, params_json, status, requires_approval, approval_id, created_at
+        ) VALUES (?, 'close_tab', 'active_tab', '{}', 'PENDING_APPROVAL', 1, ?, ?)""",
+        (action_uuid, approval_id, now)
+    )
+
+    return {
+        "status": "APPROVAL_REQUIRED",
+        "action_uuid": action_uuid,
+        "approval_id": approval_id,
+        "message": f"Closing active tab requires authorization. Approval request #{approval_id} created."
+    }
+
+# --- Gmail Agent Tool Execution Implementations ---
+
+def execute_gmail_get_status(db: sqlite3.Connection, params: Dict[str, Any]) -> Dict[str, Any]:
+    acc = db.execute("SELECT * FROM gmail_accounts WHERE is_connected=1 ORDER BY last_synced_at DESC LIMIT 1").fetchone()
+    if not acc:
+        return {
+            "status": "DISCONNECTED",
+            "connected": False,
+            "message": "No Google Gmail account is currently connected to AgentShield."
+        }
+    email_addr = acc["email_address"]
+    total = db.execute("SELECT COUNT(*) FROM gmail_emails_cache WHERE account_email=?", (email_addr,)).fetchone()[0]
+    unread = db.execute("SELECT COUNT(*) FROM gmail_emails_cache WHERE account_email=? AND is_unread=1", (email_addr,)).fetchone()[0]
+    threats = db.execute("SELECT COUNT(*) FROM gmail_emails_cache WHERE account_email=? AND phishing_risk_score >= 40", (email_addr,)).fetchone()[0]
+    scopes = []
+    try:
+        scopes = json.loads(acc["scopes"]) if acc["scopes"] else []
+    except Exception:
+        pass
+    return {
+        "status": "CONNECTED",
+        "connected": True,
+        "email_address": email_addr,
+        "total_cached": total,
+        "unread_count": unread,
+        "threat_count": threats,
+        "scopes": scopes,
+        "last_synced_at": acc["last_synced_at"]
+    }
+
+def execute_gmail_list_inbox(db: sqlite3.Connection, params: Dict[str, Any]) -> Dict[str, Any]:
+    unread_only = params.get("unread_only", False)
+    limit = int(params.get("limit", 10))
+    acc = db.execute("SELECT * FROM gmail_accounts WHERE is_connected=1 ORDER BY last_synced_at DESC LIMIT 1").fetchone()
+    if not acc:
+        return {"status": "DISCONNECTED", "connected": False, "emails": [], "message": "No Gmail account connected."}
+    
+    email_addr = acc["email_address"]
+    existing_count = db.execute("SELECT COUNT(*) FROM gmail_emails_cache WHERE account_email=?", (email_addr,)).fetchone()[0]
+    if existing_count == 0:
+        from ..services.gmail_service import seed_mock_inbox
+        seed_mock_inbox(email_addr)
+
+    query = "SELECT id, thread_id, sender, sender_name, subject, snippet, internal_date, is_unread, is_important, phishing_risk_score, phishing_verdict, priority FROM gmail_emails_cache WHERE account_email=?"
+    args: List[Any] = [email_addr]
+    if unread_only:
+        query += " AND is_unread=1"
+    query += " ORDER BY internal_date DESC LIMIT ?"
+    args.append(limit)
+    rows = db.execute(query, args).fetchall()
+    emails = [dict(r) for r in rows]
+    return {
+        "status": "SUCCESS",
+        "account_email": email_addr,
+        "count": len(emails),
+        "emails": emails
+    }
+
+def execute_gmail_read_email(db: sqlite3.Connection, params: Dict[str, Any]) -> Dict[str, Any]:
+    email_id = params.get("email_id", "")
+    if not email_id:
+        row = db.execute("SELECT * FROM gmail_emails_cache WHERE is_unread=1 ORDER BY internal_date DESC LIMIT 1").fetchone()
+        if not row:
+            row = db.execute("SELECT * FROM gmail_emails_cache ORDER BY internal_date DESC LIMIT 1").fetchone()
+    else:
+        row = db.execute("SELECT * FROM gmail_emails_cache WHERE id=?", (email_id,)).fetchone()
+    
+    if not row:
+        return {"status": "NOT_FOUND", "message": f"Email with ID '{email_id}' was not found in cache."}
+    
+    data = dict(row)
+    try:
+        data["labels"] = json.loads(data.get("labels_json", "[]"))
+        data["attachments"] = json.loads(data.get("attachments_json", "[]"))
+        data["phishing_flags"] = json.loads(data.get("phishing_flags_json", "[]"))
+    except Exception:
+        pass
+    return {"status": "SUCCESS", "email": data}
+
+def execute_gmail_summarize_emails(db: sqlite3.Connection, params: Dict[str, Any]) -> Dict[str, Any]:
+    max_emails = int(params.get("max_emails", 5))
+    acc = db.execute("SELECT * FROM gmail_accounts WHERE is_connected=1 ORDER BY last_synced_at DESC LIMIT 1").fetchone()
+    if not acc:
+        return {"status": "DISCONNECTED", "summary": "No Gmail account connected to summarize."}
+    email_addr = acc["email_address"]
+    
+    existing_count = db.execute("SELECT COUNT(*) FROM gmail_emails_cache WHERE account_email=?", (email_addr,)).fetchone()[0]
+    if existing_count == 0:
+        from ..services.gmail_service import seed_mock_inbox
+        seed_mock_inbox(email_addr)
+
+    rows = db.execute(
+        "SELECT id, sender, sender_name, subject, ai_summary, priority, phishing_verdict FROM gmail_emails_cache WHERE account_email=? ORDER BY internal_date DESC LIMIT ?",
+        (email_addr, max_emails)
+    ).fetchall()
+    
+    items = [dict(r) for r in rows]
+    summary_lines = []
+    action_items = []
+    for item in items:
+        prio_tag = f"[{item['priority'].upper()}]" if item.get('priority') else ""
+        threat_tag = "⚠️ [PHISHING THREAT]" if item.get('phishing_verdict') in ('SUSPICIOUS', 'PHISHING') else ""
+        summary_lines.append(f"• **{item['sender_name']}** — *{item['subject']}* {prio_tag} {threat_tag}\n  {item.get('ai_summary', 'No summary available.')}")
+        if item.get('priority') in ('URGENT', 'HIGH'):
+            action_items.append(f"Respond to {item['sender_name']} regarding: {item['subject']}")
+        if item.get('phishing_verdict') in ('SUSPICIOUS', 'PHISHING'):
+            action_items.append(f"BLOCK/QUARANTINE suspicious message from {item['sender']}")
+
+    return {
+        "status": "SUCCESS",
+        "account_email": email_addr,
+        "analyzed_count": len(items),
+        "summary": "\n\n".join(summary_lines),
+        "action_items": action_items
+    }
+
+def execute_gmail_search_emails(db: sqlite3.Connection, params: Dict[str, Any]) -> Dict[str, Any]:
+    query = params.get("query", "").strip()
+    sender = params.get("sender", "").strip()
+    has_invoice = params.get("has_invoice", False)
+
+    sql = "SELECT id, sender, sender_name, subject, snippet, internal_date, is_unread, phishing_verdict, priority FROM gmail_emails_cache WHERE 1=1"
+    args: List[Any] = []
+    if sender:
+        sql += " AND (sender LIKE ? OR sender_name LIKE ?)"
+        args.extend([f"%{sender}%", f"%{sender}%"])
+    if query:
+        sql += " AND (subject LIKE ? OR snippet LIKE ? OR body_text LIKE ?)"
+        args.extend([f"%{query}%", f"%{query}%", f"%{query}%"])
+    if has_invoice:
+        sql += " AND (subject LIKE '%invoice%' OR body_text LIKE '%invoice%' OR subject LIKE '%bill%' OR body_text LIKE '%amount due%')"
+    
+    sql += " ORDER BY internal_date DESC LIMIT 15"
+    rows = db.execute(sql, args).fetchall()
+    return {
+        "status": "SUCCESS",
+        "query": query,
+        "results_count": len(rows),
+        "emails": [dict(r) for r in rows]
+    }
+
+def execute_gmail_detect_phishing(db: sqlite3.Connection, params: Dict[str, Any]) -> Dict[str, Any]:
+    min_risk = int(params.get("min_risk", 40))
+    rows = db.execute(
+        "SELECT id, sender, sender_name, subject, phishing_risk_score, phishing_verdict, phishing_flags_json, internal_date FROM gmail_emails_cache WHERE phishing_risk_score >= ? ORDER BY phishing_risk_score DESC",
+        (min_risk,)
+    ).fetchall()
+    threats = []
+    for r in rows:
+        d = dict(r)
+        try:
+            d["phishing_flags"] = json.loads(d.get("phishing_flags_json", "[]"))
+        except Exception:
+            d["phishing_flags"] = []
+        threats.append(d)
+    return {
+        "status": "SUCCESS",
+        "threat_count": len(threats),
+        "threats": threats,
+        "recommendation": "Quarantine suspicious senders and do not click embedded links or download attachments." if threats else "No active phishing or suspicious emails detected in your inbox."
+    }
+
+def execute_gmail_draft_reply(db: sqlite3.Connection, params: Dict[str, Any]) -> Dict[str, Any]:
+    recipient = params.get("recipient", "").strip()
+    subject = params.get("subject", "Re: Communication").strip()
+    body = params.get("body", "").strip()
+    thread_id = params.get("thread_id", "")
+
+    if not recipient or not body:
+        return {"status": "ERROR", "message": "Recipient email and body content are required to create a draft."}
+
+    acc = db.execute("SELECT * FROM gmail_accounts WHERE is_connected=1 ORDER BY last_synced_at DESC LIMIT 1").fetchone()
+    email_addr = acc["email_address"] if acc else "demo.user@gmail.com"
+
+    draft_uuid = f"draft-{secrets.token_hex(6)}"
+    now = now_iso()
+    params_payload = json.dumps({"recipient": recipient, "subject": subject, "body": body, "thread_id": thread_id})
+    db.execute(
+        """INSERT INTO gmail_actions (
+            action_uuid, action_type, account_email, params_json,
+            status, requires_approval, created_at
+        ) VALUES (?, 'create_draft', ?, ?, 'EXECUTED', 0, ?)""",
+        (draft_uuid, email_addr, params_payload, now)
+    )
+    record_audit_entry(
+        db,
+        actor="amoja-gmail-agent",
+        action="GMAIL_DRAFT_CREATED",
+        resource=f"email:{recipient}",
+        details={"draft_id": draft_uuid, "subject": subject}
+    )
+    return {
+        "status": "SUCCESS",
+        "draft_id": draft_uuid,
+        "recipient": recipient,
+        "subject": subject,
+        "message": f"Draft response to {recipient} successfully prepared in Gmail."
+    }
+
+def execute_gmail_send_email(db: sqlite3.Connection, params: Dict[str, Any]) -> Dict[str, Any]:
+    recipient = params.get("recipient", "").strip()
+    subject = params.get("subject", "").strip()
+    body = params.get("body", "").strip()
+    thread_id = params.get("thread_id", "")
+
+    if not recipient or not body:
+        return {"status": "ERROR", "message": "Recipient and body are required."}
+
+    action_uuid = f"act-gmail-{secrets.token_hex(6)}"
+    now = now_iso()
+    acc = db.execute("SELECT * FROM gmail_accounts WHERE is_connected=1 ORDER BY last_synced_at DESC LIMIT 1").fetchone()
+    email_addr = acc["email_address"] if acc else "demo.user@gmail.com"
+
+    # Human-in-the-loop approval ticket
+    cursor = db.execute(
+        """INSERT INTO approvals (
+            agent_id, action, target, payload, reason, risk_score, status, created_at
+        ) VALUES ('amoja-gmail-agent', 'GMAIL_SEND_EMAIL', ?, ?, 'Send outbound email to recipient', 75, 'PENDING', ?)""",
+        (
+            recipient,
+            json.dumps({"recipient": recipient, "subject": subject, "body": body, "thread_id": thread_id, "action_uuid": action_uuid}),
+            now
+        )
+    )
+    approval_id = cursor.lastrowid
+
+    db.execute(
+        """INSERT INTO gmail_actions (
+            action_uuid, action_type, account_email, params_json,
+            status, requires_approval, approval_id, created_at
+        ) VALUES (?, 'send_email', ?, ?, 'PENDING_APPROVAL', 1, ?, ?)""",
+        (action_uuid, email_addr, json.dumps({"recipient": recipient, "subject": subject, "body": body, "thread_id": thread_id}), approval_id, now)
+    )
+
+    return {
+        "status": "APPROVAL_REQUIRED",
+        "action_uuid": action_uuid,
+        "approval_id": approval_id,
+        "recipient": recipient,
+        "subject": subject,
+        "message": f"Sending outbound email to {recipient} requires human operator authorization. Approval ticket #{approval_id} created."
+    }
+
+# --- File Explorer AI Agent Tool Execution Implementations ---
+
+def execute_file_explorer_search_files(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    query = (params.get("query") or "").strip()
+    extension = (params.get("extension") or "").strip()
+    min_size = params.get("min_size_bytes")
+    max_size = params.get("max_size_bytes")
+    folder_id = (params.get("folder_id") or "").strip() or None
+    limit = min(max(1, int(params.get("limit", 20))), 50)
+
+    res = search_files(
+        query=query or None,
+        extension=extension or None,
+        min_size_bytes=int(min_size) if min_size else None,
+        max_size_bytes=int(max_size) if max_size else None,
+        folder_id=folder_id,
+        limit=limit,
+        db=db
+    )
+
+    actor = user.get("username", "amoja-ai") if user else "amoja-ai"
+    record_audit_entry(
+        db,
+        actor=actor,
+        action="FILE_EXPLORER_SEARCH",
+        resource=f"query:{query}|ext:{extension}",
+        details={"matches": res.get("total_matches", 0), "limit": limit}
+    )
+    return res
+
+
+def execute_file_explorer_read_document(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    file_path = (params.get("file_path") or "").strip()
+    max_chars = min(max(100, int(params.get("max_chars", 20000))), 100000)
+
+    if not file_path:
+        return {"status": "ERROR", "message": "file_path parameter is required."}
+
+    try:
+        res = extract_document_text(file_path=file_path, db=db, max_chars=max_chars)
+        actor = user.get("username", "amoja-ai") if user else "amoja-ai"
+        record_audit_entry(
+            db,
+            actor=actor,
+            action="FILE_EXPLORER_READ",
+            resource=res.get("canonical_path", file_path),
+            details={"filename": res.get("filename"), "size_bytes": res.get("size_bytes")}
+        )
+        return {
+            "status": "SUCCESS",
+            "filename": res.get("filename"),
+            "extension": res.get("extension"),
+            "canonical_path": res.get("canonical_path"),
+            "size_bytes": res.get("size_bytes"),
+            "character_count": res.get("character_count"),
+            "truncated": res.get("truncated"),
+            "extracted_text": res.get("extracted_text")[:5000]
+        }
+    except Exception as e:
+        return {"status": "ERROR", "message": str(e)}
+
+
+def execute_file_explorer_summarize_document(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    file_path = (params.get("file_path") or "").strip()
+    max_chars = min(max(100, int(params.get("max_chars", 50000))), 100000)
+
+    if not file_path:
+        return {"status": "ERROR", "message": "file_path parameter is required."}
+
+    try:
+        extracted = extract_document_text(file_path=file_path, db=db, max_chars=max_chars)
+        sanitized = prepare_document_for_ai(extracted["extracted_text"], extracted["filename"])
+        summary_res = summarize_extracted_document(sanitized["sanitized_text"], extracted["filename"])
+
+        actor = user.get("username", "amoja-ai") if user else "amoja-ai"
+        record_audit_entry(
+            db,
+            actor=actor,
+            action="FILE_EXPLORER_SUMMARIZE",
+            resource=extracted["canonical_path"],
+            details={"dlp_violations": sanitized["dlp_violations_found"], "filename": extracted["filename"]}
+        )
+
+        return {
+            "status": "SUCCESS",
+            "filename": extracted["filename"],
+            "canonical_path": extracted["canonical_path"],
+            "dlp_sanitized": True,
+            "dlp_violations_found": sanitized["dlp_violations_found"],
+            "summary": summary_res.get("summary", ""),
+            "key_takeaways": summary_res.get("key_takeaways", []),
+            "action_items": summary_res.get("action_items", []),
+            "word_count": summary_res.get("word_count", 0)
+        }
+    except Exception as e:
+        return {"status": "ERROR", "message": str(e)}
+
+
+def execute_file_explorer_find_duplicates(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    folder_id = (params.get("folder_id") or "").strip() or None
+    min_size = max(1, int(params.get("min_size_bytes", 1)))
+
+    res = find_duplicate_files(folder_id=folder_id, min_size_bytes=min_size, db=db)
+    actor = user.get("username", "amoja-ai") if user else "amoja-ai"
+    record_audit_entry(
+        db,
+        actor=actor,
+        action="FILE_EXPLORER_DUPLICATES_SCAN",
+        resource="authorized_folders",
+        details={"duplicate_sets": res.get("total_duplicate_sets", 0), "reclaimable_bytes": res.get("reclaimable_bytes", 0)}
+    )
+    res["status"] = "READ_ONLY_COMPLETE"
+    res["message"] = f"Identified {res.get('total_duplicate_sets', 0)} duplicate groups. No files were deleted."
+    return res
+
+
+def execute_file_explorer_scan_file_security(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    file_path = (params.get("file_path") or "").strip()
+    if not file_path:
+        return {"status": "ERROR", "message": "file_path parameter is required."}
+
+    try:
+        canonical, _ = validate_and_resolve_path(file_path, required_scope="read_only", db=db)
+        if not canonical.exists():
+            return {"status": "ERROR", "message": f"File not found: '{canonical.name}'"}
+        if canonical.is_dir():
+            return {"status": "ERROR", "message": "Security scan targets individual files, not directories."}
+
+        res = scan_file_security(canonical, db=db)
+        actor = user.get("username", "amoja-ai") if user else "amoja-ai"
+        record_audit_entry(
+            db,
+            actor=actor,
+            action="FILE_EXPLORER_SECURITY_SCAN",
+            resource=str(canonical),
+            details={"verdict": res.get("verdict"), "threat_score": res.get("threat_score"), "sha256": res.get("sha256_hash")}
+        )
+        res["status"] = "SUCCESS"
+        res["disclaimer"] = "Security scan evaluates static entropy, SHA-256 signatures, and heuristics. Clean verdict indicates no known indicators of compromise, not an absolute guarantee."
+        return res
+    except Exception as e:
+        return {"status": "ERROR", "message": str(e)}
+
+
+def execute_file_explorer_organize_folder(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    folder_path = (params.get("folder_path") or "").strip()
+    folder_id = (params.get("folder_id") or "").strip()
+    create_approval_request = bool(params.get("create_approval_request", False))
+
+    target_dir: Optional[Path] = None
+    folder_meta: Optional[Dict[str, Any]] = None
+
+    if folder_path:
+        try:
+            req_scope = "read_write" if create_approval_request else "read_only"
+            canonical, folder_meta = validate_and_resolve_path(folder_path, required_scope=req_scope, db=db)
+            if canonical.exists() and canonical.is_dir():
+                target_dir = canonical
+        except Exception as e:
+            return {"status": "ERROR", "message": str(e)}
+    elif folder_id:
+        permitted = get_active_permitted_folders(db=db)
+        for f in permitted:
+            if f["folder_id"] == folder_id:
+                folder_meta = f
+                target_dir = Path(f["canonical_path"]).resolve()
+                break
+
+    if not target_dir or not target_dir.exists():
+        permitted = get_active_permitted_folders(db=db)
+        if permitted:
+            folder_meta = permitted[0]
+            target_dir = Path(permitted[0]["canonical_path"]).resolve()
+
+    if not target_dir or not target_dir.exists():
+        return {"status": "ERROR", "message": "No valid authorized folder found to organize."}
+
+    categories = {
+        "Documents": {".pdf", ".docx", ".doc", ".txt", ".md", ".rtf", ".odt"},
+        "Spreadsheets": {".xlsx", ".xls", ".csv", ".tsv"},
+        "Media": {".png", ".jpg", ".jpeg", ".mp4", ".mp3", ".gif", ".svg", ".wav"},
+        "Archives": {".zip", ".tar", ".gz", ".7z", ".rar"},
+        "Code": {".py", ".ts", ".js", ".json", ".yaml", ".yml", ".sql", ".html", ".css"}
+    }
+
+    plan = []
+    category_counts = {cat: 0 for cat in categories}
+    category_counts["Other"] = 0
+
+    try:
+        for item in target_dir.iterdir():
+            if item.is_file() and not item.name.startswith("."):
+                ext = item.suffix.lower()
+                assigned_cat = "Other"
+                for cat, exts in categories.items():
+                    if ext in exts:
+                        assigned_cat = cat
+                        break
+                category_counts[assigned_cat] += 1
+                plan.append({
+                    "file_name": item.name,
+                    "current_path": str(item),
+                    "proposed_category": assigned_cat,
+                    "proposed_subfolder": assigned_cat
+                })
+    except Exception as e:
+        return {"status": "ERROR", "message": f"Failed to inspect folder: {str(e)}"}
+
+    total_files = len(plan)
+    actor = user.get("username", "amoja-ai") if user else "amoja-ai"
+
+    if create_approval_request and total_files > 0:
+        if folder_meta and folder_meta.get("access_scope") != "read_write":
+            return {
+                "status": "ERROR",
+                "message": f"Folder '{target_dir.name}' has read-only permission. Modification approval requires read_write scope."
+            }
+
+        now = now_iso()
+        now_dt = datetime.now(timezone.utc)
+        expires_at = (now_dt + timedelta(minutes=15)).isoformat()
+        action_uuid = f"act-org-{secrets.token_hex(6)}"
+
+        approval_cur = db.execute(
+            """INSERT INTO approvals (
+                agent_id, action, target, payload, reason,
+                risk_score, status, expires_at, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)""",
+            (
+                "amoja-file-explorer",
+                "FILE_ORGANIZE",
+                str(target_dir),
+                json.dumps({
+                    "action_uuid": action_uuid,
+                    "folder_path": str(target_dir),
+                    "total_files": total_files,
+                    "categories": category_counts
+                }),
+                f"Organize {total_files} files into structured category subfolders in '{target_dir.name}'",
+                65,
+                expires_at,
+                now
+            )
+        )
+        approval_id = approval_cur.lastrowid
+
+        db.execute(
+            """INSERT INTO file_explorer_actions (
+                action_uuid, action_type, source_path, destination_path,
+                approval_id, params_json, status, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 'PENDING_APPROVAL', ?)""",
+            (
+                action_uuid,
+                "organize",
+                str(target_dir),
+                None,
+                approval_id,
+                json.dumps({"plan_count": total_files, "expires_at": expires_at}),
+                now
+            )
+        )
+        db.commit()
+
+        record_audit_entry(
+            db,
+            actor=actor,
+            action="FILE_EXPLORER_ORGANIZE_APPROVAL_REQUESTED",
+            resource=str(target_dir),
+            details={"action_uuid": action_uuid, "approval_id": approval_id, "files": total_files}
+        )
+
+        return {
+            "status": "APPROVAL_REQUIRED",
+            "folder_name": target_dir.name,
+            "folder_path": str(target_dir),
+            "total_files": total_files,
+            "category_summary": category_counts,
+            "plan_preview": plan[:10],
+            "approval_id": approval_id,
+            "action_uuid": action_uuid,
+            "message": f"Organization plan prepared for {total_files} files. Approval ticket #{approval_id} created for operator review. No files were moved automatically."
+        }
+
+    record_audit_entry(
+        db,
+        actor=actor,
+        action="FILE_EXPLORER_ORGANIZE_SUGGESTION",
+        resource=str(target_dir),
+        details={"files": total_files, "categories": category_counts}
+    )
+
+    return {
+        "status": "SUGGESTION_READY",
+        "folder_name": target_dir.name,
+        "folder_path": str(target_dir),
+        "total_files": total_files,
+        "category_summary": category_counts,
+        "plan_preview": plan[:10],
+        "message": f"Analyzed {total_files} files in '{target_dir.name}'. No files were moved. Would you like to review the plan and request approval?"
+    }
+
+
+def execute_file_explorer_manage_folder_permission(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    action = (params.get("action") or "list").strip().lower()
+    folder_path = (params.get("folder_path") or "").strip()
+    display_name = (params.get("display_name") or "").strip()
+    access_scope = (params.get("access_scope") or "read_only").strip().lower()
+    folder_id = (params.get("folder_id") or "").strip()
+    confirmed = bool(params.get("confirmed", False))
+    actor = user.get("username", "amoja-ai") if user else "amoja-ai"
+
+    if action == "list":
+        folders = get_active_permitted_folders(db=db)
+        return {
+            "status": "SUCCESS",
+            "action": "list",
+            "total_folders": len(folders),
+            "folders": [
+                {
+                    "folder_id": f["folder_id"],
+                    "display_name": f["display_name"],
+                    "canonical_path": f["canonical_path"],
+                    "access_scope": f["access_scope"]
+                }
+                for f in folders
+            ]
+        }
+
+    elif action == "authorize":
+        if not folder_path:
+            return {"status": "ERROR", "message": "folder_path is required for authorization."}
+
+        p = Path(folder_path)
+        if not p.exists():
+            return {"status": "ERROR", "message": f"Folder does not exist: '{folder_path}'"}
+        if not p.is_dir():
+            return {"status": "ERROR", "message": f"Specified path is not a directory: '{folder_path}'"}
+
+        canonical = p.resolve()
+        is_forbidden, reason = is_system_or_sensitive_path(canonical)
+        if is_forbidden:
+            return {"status": "FORBIDDEN", "message": reason}
+
+        if not confirmed:
+            return {
+                "status": "CONFIRMATION_REQUIRED",
+                "action": "authorize",
+                "folder_path": str(canonical),
+                "display_name": display_name or canonical.name,
+                "access_scope": access_scope,
+                "message": f"Explicit confirmation required: Authorize folder '{canonical}' with scope '{access_scope}'?"
+            }
+
+        try:
+            res = authorize_folder(
+                folder_path=str(canonical),
+                display_name=display_name or canonical.name,
+                access_scope=access_scope,
+                db=db
+            )
+            record_audit_entry(
+                db,
+                actor=actor,
+                action="FILE_FOLDER_AUTHORIZED_VIA_AMOJA",
+                resource=res["canonical_path"],
+                details=res
+            )
+            return {
+                "status": "SUCCESS",
+                "action": "authorize",
+                "folder": res,
+                "message": f"Folder '{res['display_name']}' successfully authorized with {res['access_scope']} scope."
+            }
+        except Exception as e:
+            return {"status": "ERROR", "message": str(e)}
+
+    elif action == "revoke":
+        if not folder_id:
+            return {"status": "ERROR", "message": "folder_id is required to revoke authorization."}
+
+        existing = db.execute(
+            "SELECT * FROM file_permitted_folders WHERE folder_id = ? AND is_active = 1",
+            (folder_id,)
+        ).fetchone()
+
+        if not existing:
+            return {"status": "ERROR", "message": f"Permitted folder '{folder_id}' not found or already inactive."}
+
+        if not confirmed:
+            return {
+                "status": "CONFIRMATION_REQUIRED",
+                "action": "revoke",
+                "folder_id": folder_id,
+                "folder_name": existing["display_name"],
+                "canonical_path": existing["canonical_path"],
+                "message": f"Explicit confirmation required: Revoke access to '{existing['display_name']}' ({existing['canonical_path']})?"
+            }
+
+        success = revoke_folder_authorization(folder_id, db=db)
+        if success:
+            record_audit_entry(
+                db,
+                actor=actor,
+                action="FILE_FOLDER_REVOKED_VIA_AMOJA",
+                resource=existing["canonical_path"],
+                details={"folder_id": folder_id, "display_name": existing["display_name"]}
+            )
+            return {
+                "status": "SUCCESS",
+                "action": "revoke",
+                "folder_id": folder_id,
+                "message": f"Access to '{existing['display_name']}' has been revoked successfully."
+            }
+        return {"status": "ERROR", "message": "Failed to revoke folder authorization."}
+
+    return {"status": "ERROR", "message": f"Unknown action '{action}'. Valid actions: list, authorize, revoke."}
+
+def execute_orchestrator_create_task(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..engines.orchestrator import generate_task_plan, create_orchestrator_task, execute_orchestrator_task
+    obj = params.get("objective", "").strip() or "Perform multi-agent security audit"
+    auto_exec = bool(params.get("auto_execute", True))
+    u = user or {"username": "secops-operator", "role": "operator"}
+    plan = generate_task_plan(obj, user=u, db=db)
+    task = create_orchestrator_task(obj, plan["plan_steps"], created_by=u.get("username", "operator"), db=db)
+    if auto_exec:
+        task = execute_orchestrator_task(task["id"], user=u, db=db)
+    return {
+        "task_id": task["id"],
+        "status": task["status"],
+        "user_objective": task["user_objective"],
+        "total_steps": task["total_steps"],
+        "current_step_index": task["current_step_index"],
+        "required_agents": task["required_agents"],
+        "steps": task.get("steps", [])
+    }
+
+def execute_orchestrator_list_agents(db: sqlite3.Connection, params: Dict[str, Any]) -> Dict[str, Any]:
+    from ..engines.orchestrator import get_orchestrator_agents
+    agents = get_orchestrator_agents(db=db)
+    return {
+        "total_agents": len(agents),
+        "agents": agents
+    }
+
+def execute_calendar_get_schedule(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..services.calendar_service import get_today_events, get_schedule_range, search_calendar_events
+    u_id = (user or {}).get("username", "admin")
+    view = params.get("view", "today")
+    query = params.get("query", "")
+    tz = params.get("timezone", "Asia/Kolkata")
+    if query:
+        return search_calendar_events(u_id, query, tz_name=tz)
+    if view == "today":
+        return get_today_events(u_id, tz_name=tz)
+    now = datetime.now(timezone.utc)
+    days = 7 if view == "week" else 30
+    return get_schedule_range(u_id, (now - timedelta(days=1)).isoformat(), (now + timedelta(days=days)).isoformat(), tz_name=tz)
+
+def execute_calendar_create_event(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..services.calendar_service import create_calendar_event
+    u_id = (user or {}).get("username", "admin")
+    now = datetime.now(timezone.utc)
+    default_start = (now + timedelta(days=1)).replace(hour=15, minute=0, second=0, microsecond=0).isoformat()
+    default_end = (now + timedelta(days=1)).replace(hour=16, minute=0, second=0, microsecond=0).isoformat()
+    return create_calendar_event(
+        user_id=u_id,
+        title=params.get("title", "Scheduled Meeting"),
+        start_time=params.get("start_time") or default_start,
+        end_time=params.get("end_time") or default_end,
+        confirmed=bool(params.get("confirmed", False))
+    )
+
+def execute_reminder_create_smart(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..services.productivity_service import create_smart_reminder
+    u_id = (user or {}).get("username", "admin")
+    return create_smart_reminder(
+        user_id=u_id,
+        title=params.get("title", "Reminder"),
+        due_time=params.get("due_time", "Soon"),
+        recurrence_rule=params.get("recurrence_rule", "NONE"),
+        timezone_name=params.get("timezone", "Asia/Kolkata")
+    )
+
+def execute_task_daily_summary(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..services.productivity_service import get_daily_task_summary
+    u_id = (user or {}).get("username", "admin")
+    return get_daily_task_summary(u_id)
+
+def execute_email_summarize_unread(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..services.productivity_service import summarize_unread_emails
+    u_id = (user or {}).get("username", "admin")
+    return summarize_unread_emails(u_id, limit=int(params.get("limit", 10)))
+
+def execute_workflow_run_automation(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..services.workflow_automation import run_productivity_workflow
+    u_id = (user or {}).get("username", "admin")
+    return run_productivity_workflow(
+        user_id=u_id,
+        workflow_type=params.get("workflow_type", "DAILY_MORNING_BRIEFING"),
+        params=params.get("params", {}),
+        user_consent=bool(params.get("user_consent", False))
+    )
+
+def execute_knowledge_search(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..engines.knowledge_rag import answer_from_knowledge_base, search_knowledge_base
+    u_id = (user or {}).get("username", "admin")
+    q = params.get("query", "")
+    mode = params.get("mode", "hybrid")
+    top_k = int(params.get("top_k", 5))
+    sr = search_knowledge_base(u_id, q, mode=mode, top_k=top_k)
+    ans = answer_from_knowledge_base(u_id, q)
+    return {**sr, "grounded_answer": ans.get("answer"), "grounded": ans.get("grounded"), "citations": ans.get("citations", [])}
+
+def execute_knowledge_add_document(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..engines.knowledge_rag import ingest_document
+    u_id = (user or {}).get("username", "admin")
+    return ingest_document(
+        user_id=u_id,
+        title=params.get("title"),
+        source_type=params.get("source_type", "TEXT"),
+        source_path=params.get("source_path"),
+        raw_content=params.get("raw_content"),
+        collection_name=params.get("collection_name", "General"),
+        tags=params.get("tags", [])
+    )
+
+def execute_knowledge_remove_document(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..engines.knowledge_rag import remove_document
+    u_id = (user or {}).get("username", "admin")
+    return remove_document(params.get("doc_id", ""), u_id)
+
+def execute_knowledge_summarize_document(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..engines.knowledge_rag import summarize_kb_document, list_kb_documents
+    u_id = (user or {}).get("username", "admin")
+    doc_id = params.get("doc_id", "")
+    if not doc_id:
+        docs = list_kb_documents(u_id)
+        if not docs:
+            return {"status": "NOT_FOUND", "message": "No documents indexed in Knowledge Base yet."}
+        doc_id = docs[0]["doc_id"]
+    return summarize_kb_document(u_id, doc_id)
+
+def execute_knowledge_compare_documents(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..engines.knowledge_rag import compare_kb_documents
+    u_id = (user or {}).get("username", "admin")
+    return compare_kb_documents(u_id, params.get("doc_id_1", ""), params.get("doc_id_2", ""))
+
+def execute_knowledge_create_note(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..services.learning_service import create_or_edit_intelligent_note
+    u_id = (user or {}).get("username", "admin")
+    return create_or_edit_intelligent_note(
+        user_id=u_id,
+        title=params.get("title", "Study Note"),
+        content=params.get("content", ""),
+        tags=params.get("tags", []),
+        note_id=params.get("note_id"),
+        overwrite_confirmed=bool(params.get("overwrite_confirmed", False))
+    )
+
+def execute_knowledge_search_notes(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from .personal_assistant import search_notes, list_notes
+    u_id = (user or {}).get("username", "admin")
+    q = params.get("query", "")
+    items = search_notes(u_id, q) if q else list_notes(u_id)
+    return {"status": "SUCCESS", "query": q, "count": len(items), "notes": items}
+
+def execute_learning_create_study_plan(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..services.learning_service import create_study_plan
+    u_id = (user or {}).get("username", "admin")
+    return create_study_plan(
+        user_id=u_id,
+        topic=params.get("topic", "General Study"),
+        duration_days=int(params.get("duration_days", 7)),
+        goal=params.get("goal", "Master core concepts"),
+        doc_id=params.get("doc_id") or None
+    )
+
+def execute_learning_generate_quiz(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..services.learning_service import generate_quiz
+    u_id = (user or {}).get("username", "admin")
+    return generate_quiz(
+        user_id=u_id,
+        topic=params.get("topic"),
+        doc_id=params.get("doc_id") or None,
+        question_type=params.get("question_type", "mcq"),
+        count=int(params.get("count", 5))
+    )
+
+def execute_learning_generate_flashcards(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..services.learning_service import generate_flashcards
+    u_id = (user or {}).get("username", "admin")
+    return generate_flashcards(
+        user_id=u_id,
+        topic=params.get("topic"),
+        doc_id=params.get("doc_id") or None,
+        count=int(params.get("count", 5))
+    )
+
+def execute_learning_track_progress(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..services.learning_service import get_learning_progress
+    u_id = (user or {}).get("username", "admin")
+    return get_learning_progress(u_id)
+
+def execute_personalization_manage(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..services.personalization_service import get_personalization_profile, update_personalization_profile, reset_personalization_profile
+    u_id = (user or {}).get("username", "admin")
+    act = str(params.get("action", "get")).lower()
+    if act == "reset":
+        return reset_personalization_profile(u_id)
+    if act == "update":
+        return update_personalization_profile(u_id, params.get("updates") or {})
+    return {"status": "OK", "profile": get_personalization_profile(u_id)}
+
+def execute_autonomous_create_task(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..services.autonomous_manager import create_autonomous_task
+    return create_autonomous_task(
+        user=user or {"username": "admin", "role": "operator"},
+        objective=params.get("objective", "Security check"),
+        selected_agent_id=params.get("selected_agent_id", "agent-windows-laptop"),
+        schedule_interval_minutes=int(params.get("schedule_interval_minutes", 0)),
+        user_consent=bool(params.get("user_consent", False))
+    )
+
+def execute_autonomous_manage_task(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..services.autonomous_manager import list_autonomous_tasks, pause_autonomous_task, resume_autonomous_task, cancel_autonomous_task, list_autonomous_workflows, toggle_autonomous_workflow
+    from ..services.proactive_engine import list_monitor_rules, toggle_monitor_rule
+    u_id = (user or {}).get("username", "admin")
+    act = str(params.get("action", "list")).lower()
+    if act == "pause_all":
+        paused_tasks, paused_rules, paused_wfs = 0, 0, 0
+        for t in list_autonomous_tasks(u_id):
+            if t["status"] in {"RUNNING", "SCHEDULED", "PLANNED"}:
+                pause_autonomous_task(t["task_id"], u_id)
+                paused_tasks += 1
+        for r in list_monitor_rules(u_id):
+            if r["enabled"] and not r["paused"]:
+                toggle_monitor_rule(r["rule_id"], u_id, paused=True)
+                paused_rules += 1
+        for wf in list_autonomous_workflows(u_id):
+            if wf["enabled"] and not wf["paused"]:
+                toggle_autonomous_workflow(wf["workflow_id"], u_id, paused=True)
+                paused_wfs += 1
+        return {"status": "PAUSED_ALL", "paused_tasks": paused_tasks, "paused_monitors": paused_rules, "paused_workflows": paused_wfs}
+    tid = params.get("task_id", "")
+    if act == "pause" and tid:
+        return pause_autonomous_task(tid, u_id)
+    if act == "resume" and tid:
+        return resume_autonomous_task(tid, user or {"username": u_id, "role": "operator"})
+    if act == "cancel" and tid:
+        return cancel_autonomous_task(tid, u_id)
+    return {"status": "OK", "tasks": list_autonomous_tasks(u_id)}
+
+def execute_proactive_monitor_manage(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..services.proactive_engine import create_or_update_monitor_rule
+    u_id = (user or {}).get("username", "admin")
+    return create_or_update_monitor_rule(
+        user_id=u_id,
+        category=params.get("category", "SECURITY_ADVISORY"),
+        title=params.get("title", "Security Advisory Monitor"),
+        frequency_minutes=int(params.get("frequency_minutes", 30)),
+        user_consent=bool(params.get("user_consent", False))
+    )
+
+def execute_workflow_builder_manage(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..services.autonomous_manager import create_autonomous_workflow
+    u_id = (user or {}).get("username", "admin")
+    return create_autonomous_workflow(
+        user_id=u_id,
+        name=params.get("name", "Daily Security Briefing"),
+        template_key=params.get("template_key", "DAILY_SECURITY_BRIEFING"),
+        trigger_type="SCHEDULED",
+        user_consent=bool(params.get("user_consent", False))
+    )
+
+def execute_multi_agent_security_report(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..services.autonomous_manager import run_collaborative_security_report
+    return run_collaborative_security_report(user or {"username": "admin", "role": "operator"}, target_label=params.get("target_label", "Local Windows Laptop"))
+
+def execute_defense_posture_scan(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..engines.defense_center import run_defense_center_scan
+    u_id = (user or {}).get("username", "admin")
+    return run_defense_center_scan(device_id=params.get("device_id") or None, user_id=u_id)
+
+def execute_defense_investigate_threats(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..engines.defense_center import list_defense_correlations
+    items = list_defense_correlations(device_id=params.get("device_id") or None)
+    return {"status": "OK", "count": len(items), "correlations": items}
+
+def execute_defense_stage_mitigation(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..services.defense_response import stage_defensive_mitigation
+    return stage_defensive_mitigation(
+        user=user or {"username": "admin", "role": "operator"},
+        action_type=params.get("action_type", "STAGE_FIREWALL_RULE"),
+        target=params.get("target", ""),
+        reason=params.get("reason", "Defense Center mitigation review"),
+        correlation_id=params.get("correlation_id") or None
+    )
+
+def execute_defense_explain_risk(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..engines.defense_center import get_defense_correlation, list_defense_correlations, run_defense_center_scan
+    cid = params.get("correlation_id")
+    if cid:
+        c = get_defense_correlation(cid)
+        return c or {"status": "NOT_FOUND"}
+    existing = list_defense_correlations(device_id=params.get("device_id") or None, limit=3)
+    if existing:
+        return {"status": "OK", "latest_case": existing[0]}
+    return run_defense_center_scan(device_id=params.get("device_id") or None, user_id=(user or {}).get("username", "admin"))
+
+def execute_security_get_alerts(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..engines.defense_center import collect_unified_security_telemetry, list_defense_correlations
+    dev = params.get("device_id") or None
+    tel = collect_unified_security_telemetry(dev)
+    corrs = list_defense_correlations(device_id=tel.get("device_id") if tel.get("status") == "OK" else dev, limit=20)
+    return {
+        "status": "OK",
+        "device_alerts": tel.get("device_alerts", []),
+        "correlated_alerts": corrs,
+        "count": len(tel.get("device_alerts", [])) + len(corrs)
+    }
+
+def execute_security_analyze_process(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..engines.defense_center import collect_unified_security_telemetry, detect_process_threats
+    tel = collect_unified_security_telemetry(params.get("device_id") or None)
+    if tel.get("status") != "OK":
+        return tel
+    procs = tel["processes"]
+    target_pid = int(params.get("pid") or 0)
+    if target_pid > 0:
+        procs = [p for p in procs if int(p.get("pid") or 0) == target_pid]
+    findings = detect_process_threats(procs, tel["connections"])
+    return {
+        "status": "OK",
+        "what_happened": f"Inspected {len(procs)} authorized process(es).",
+        "why_suspicious": "; ".join(f["summary"] for f in findings[:3]) or "No anomalous process flags.",
+        "evidence": [f["evidence"] for f in findings],
+        "severity": findings[0]["severity"] if findings else "INFORMATIONAL",
+        "next_steps": "Review process parent-child lineage and request operator containment approval if unauthorized.",
+        "findings": findings
+    }
+
+def execute_security_analyze_connection(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..engines.defense_center import collect_unified_security_telemetry, detect_network_and_firewall_threats
+    tel = collect_unified_security_telemetry(params.get("device_id") or None)
+    if tel.get("status") != "OK":
+        return tel
+    conns = tel["connections"]
+    rip = params.get("remote_ip")
+    if rip:
+        conns = [c for c in conns if c.get("remote_ip") == rip]
+    findings = [f for f in detect_network_and_firewall_threats(conns, tel["listening_ports"], tel["firewall"]) if f.get("domain") == "network"]
+    return {
+        "status": "OK",
+        "what_happened": f"Inspected {len(conns)} network socket(s) and {len(tel['listening_ports'])} listener(s).",
+        "why_suspicious": "; ".join(f["summary"] for f in findings[:3]) or "No suspicious network IOCs observed.",
+        "evidence": [f["evidence"] for f in findings],
+        "severity": findings[0]["severity"] if findings else "INFORMATIONAL",
+        "next_steps": "Inspect owning PID and stage indicator block only after verifying impact.",
+        "findings": findings
+    }
+
+def execute_security_correlate_events(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..engines.defense_center import run_defense_center_scan
+    u_id = (user or {}).get("username", "admin")
+    return run_defense_center_scan(device_id=params.get("device_id") or None, user_id=u_id)
+
+def execute_security_generate_incident_report(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    inc_id = int(params.get("incident_id") or 0)
+    row = db.execute("SELECT * FROM incidents WHERE id = ?", (inc_id,)).fetchone() if inc_id else db.execute("SELECT * FROM incidents ORDER BY id DESC LIMIT 1").fetchone()
+    if not row:
+        return {"status": "NOT_FOUND", "message": "No matching incident found."}
+    d = dict(row)
+    return {
+        "status": "OK",
+        "incident_id": d["id"],
+        "incident_number": d["incident_number"],
+        "what_happened": d["summary"],
+        "why_suspicious": f"Root cause: {d.get('root_cause') or 'Multi-signal indicator'}; Vector: {d.get('attack_vector') or 'Endpoint/Network'}",
+        "evidence": json.loads(d.get("evidence_json") or "{}"),
+        "severity": d["severity"],
+        "next_steps": d.get("response_playbook") or "Review evidence and stage approval-gated remediation if confirmed.",
+        "status_current": d["status"]
+    }
+
+def execute_security_recommend_remediation(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..services.defense_response import generate_controlled_recommendations
+    recs = generate_controlled_recommendations(device_id=params.get("device_id") or None)
+    return {"status": "OK", "count": len(recs), "recommendations": recs}
+
+def execute_security_request_defensive_action(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..services.defense_response import stage_defensive_mitigation
+    return stage_defensive_mitigation(
+        user=user or {"username": "admin", "role": "operator"},
+        action_type=params.get("action_type", "BLOCK_MALICIOUS_INDICATOR"),
+        target=params.get("target", ""),
+        reason=params.get("reason", "AMOJA AI analyst staged defensive action")
+    )
+
+def execute_security_behavioral_baseline_status(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..engines.behavioral_threat_engine import build_or_update_baseline, get_device_baseline
+    from ..engines.defense_center import collect_unified_security_telemetry
+    dev_id = params.get("device_id") or ""
+    if not dev_id:
+        tel = collect_unified_security_telemetry(None)
+        if tel.get("status") != "OK":
+            return tel
+        dev_id = tel["device_id"]
+    u_id = (user or {}).get("username", "operator")
+    if params.get("rebuild"):
+        return build_or_update_baseline(dev_id, user_id=u_id)
+    baseline = get_device_baseline(dev_id)
+    if not baseline:
+        return {
+            "status": "COLD_START",
+            "device_id": dev_id,
+            "message": "No behavioral baseline has been learned yet for this authorized device."
+        }
+    return {"status": "BASELINE_READY", "device_id": dev_id, "baseline": baseline}
+
+def execute_security_detect_behavioral_anomalies(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..engines.behavioral_threat_engine import detect_behavioral_anomalies
+    u_id = (user or {}).get("username", "operator")
+    res = detect_behavioral_anomalies(device_id=params.get("device_id") or None, user_id=u_id)
+    if res.get("status") != "COMPLETED":
+        return res
+    anomalies = res.get("anomalies", [])
+    observed = [a for a in anomalies if a.get("evidence_type") == "OBSERVED_EVIDENCE"]
+    heuristic = [a for a in anomalies if a.get("evidence_type") != "OBSERVED_EVIDENCE"]
+    res["epistemic_breakdown"] = {
+        "observed_evidence_count": len(observed),
+        "heuristic_detection_count": len(heuristic),
+        "ai_assessment": res.get("ai_assessment_note")
+    }
+    return res
+
+def execute_security_correlate_attack_chains(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..engines.attack_chain_engine import correlate_attack_chains
+    u_id = (user or {}).get("username", "operator")
+    return correlate_attack_chains(device_id=params.get("device_id") or None, user_id=u_id)
+
+def execute_security_investigate_incident(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..engines.attack_chain_engine import get_incident_investigation_bundle
+    inc_id = int(params.get("incident_id") or 0)
+    if inc_id <= 0:
+        row = db.execute("SELECT id FROM incidents ORDER BY id DESC LIMIT 1").fetchone()
+        if not row:
+            return {"status": "NOT_FOUND", "message": "No incidents recorded for investigation."}
+        inc_id = int(row["id"])
+    return get_incident_investigation_bundle(inc_id)
+
+def execute_security_trigger_safe_ir_playbook(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..services.ir_playbook_service import list_ir_playbooks, list_playbook_executions, trigger_ir_playbook
+    pb_id = int(params.get("playbook_id") or 0)
+    if pb_id <= 0:
+        playbooks = list_ir_playbooks()
+        execs = list_playbook_executions(limit=10)
+        return {
+            "status": "OK",
+            "playbooks_count": len(playbooks),
+            "playbooks": playbooks,
+            "recent_executions": execs
+        }
+    return trigger_ir_playbook(
+        playbook_id=pb_id,
+        user=user or {"username": "operator", "role": "security_analyst"},
+        device_id=params.get("device_id") or None,
+        incident_id=int(params["incident_id"]) if params.get("incident_id") else None,
+        target_indicator=params.get("target_indicator") or None
+    )
+
+def execute_network_intel_lookup_ip(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..services.threat_intel_service import lookup_indicator_reputation
+    ind = params.get("indicator", "").strip()
+    return lookup_indicator_reputation(ind)
+
+def execute_network_analyze_traffic_anomalies(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..engines.traffic_anomaly_engine import detect_beaconing, detect_connection_bursts
+    dev_id = params.get("device_id") or None
+    sql = "SELECT * FROM network_traffic_flows"
+    p = []
+    if dev_id:
+        sql += " WHERE device_id = ?"
+        p.append(dev_id)
+    sql += " ORDER BY id DESC LIMIT 200"
+    rows = db.execute(sql, tuple(p)).fetchall()
+    flows = [dict(r) for r in rows]
+    beacons = detect_beaconing(flows)
+    bursts = detect_connection_bursts(flows)
+    return {
+        "status": "OK",
+        "device_id": dev_id or "all_enrolled",
+        "beaconing_count": len(beacons),
+        "bursts_count": len(bursts),
+        "beaconing_findings": beacons,
+        "burst_findings": bursts
+    }
+
+def execute_network_trace_attack_path(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..engines.network_attack_path_engine import trace_network_attack_paths
+    u_id = (user or {}).get("username", "operator")
+    dev_id = params.get("device_id") or None
+    paths = trace_network_attack_paths(device_id=dev_id, user_id=u_id)
+    return {
+        "status": "OK",
+        "device_id": dev_id or "all_enrolled",
+        "attack_paths_count": len(paths),
+        "attack_paths": paths
+    }
+
+def execute_network_investigate_dns_behavior(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    dev_id = params.get("device_id") or None
+    sql = "SELECT * FROM network_dns_queries"
+    p = []
+    if dev_id:
+        sql += " WHERE device_id = ?"
+        p.append(dev_id)
+    sql += " ORDER BY id DESC LIMIT 50"
+    rows = db.execute(sql, tuple(p)).fetchall()
+    queries = []
+    dga_count = 0
+    for r in rows:
+        d = dict(r)
+        d["resolved_ips"] = json.loads(d.pop("resolved_ips_json", "[]"))
+        d["is_dga"] = bool(d["is_dga"])
+        if d["is_dga"]:
+            dga_count += 1
+        queries.append(d)
+    return {
+        "status": "OK",
+        "device_id": dev_id or "all_enrolled",
+        "total_queries_inspected": len(queries),
+        "dga_count": dga_count,
+        "recent_queries": queries
+    }
+
+def execute_network_stage_traffic_mitigation(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..services.defense_response import stage_defensive_mitigation
+    return stage_defensive_mitigation(
+        user=user or {"username": "admin", "role": "operator"},
+        action_type=params.get("action_type", "BLOCK_MALICIOUS_INDICATOR"),
+        target=params.get("target", ""),
+        reason=params.get("reason", "AMOJA AI Network Analyst escalation"),
+        device_id=params.get("device_id") or None
+    )
+
+# Stage 19: Multi-Device Management Tool Implementations
+
+def execute_device_fleet_inventory(db: sqlite3.Connection, params: Dict[str, Any]) -> Dict[str, Any]:
+    group = params.get("group")
+    status = params.get("compliance_status")
+    search = params.get("search")
+
+    sql = "SELECT id, device_name, hostname, os_type, agent_version, device_group, posture_score, compliance_status, monitoring_status, is_revoked FROM enrolled_devices"
+    clauses = []
+    args = []
+    if group:
+        clauses.append("device_group = ?")
+        args.append(group)
+    if status:
+        clauses.append("compliance_status = ?")
+        args.append(status)
+    if search:
+        clauses.append("(device_name LIKE ? OR hostname LIKE ?)")
+        args.extend([f"%{search}%", f"%{search}%"])
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
+    sql += " ORDER BY posture_score ASC LIMIT 50"
+
+    rows = db.execute(sql, tuple(args)).fetchall()
+    devices = [dict(r) for r in rows]
+    total = len(devices)
+    avg_score = round(sum(d.get("posture_score", 100) for d in devices) / total, 1) if total > 0 else 100.0
+    return {
+        "status": "OK",
+        "total_returned": total,
+        "average_posture": avg_score,
+        "devices": devices
+    }
+
+def execute_device_evaluate_zero_trust_posture(db: sqlite3.Connection, params: Dict[str, Any]) -> Dict[str, Any]:
+    from ..engines.device_posture_engine import calculate_device_posture, evaluate_zero_trust_access
+    dev_id = params.get("device_id", "")
+    resource = params.get("resource_name", "internal-git-repos")
+    if not dev_id:
+        row = db.execute("SELECT id FROM enrolled_devices ORDER BY enrolled_at DESC LIMIT 1").fetchone()
+        dev_id = row["id"] if row else "dev-win11-workstation-01"
+    posture = calculate_device_posture(dev_id)
+    access = evaluate_zero_trust_access(dev_id, resource)
+    return {
+        "status": "OK",
+        "device_id": dev_id,
+        "posture": posture,
+        "access_evaluation": access
+    }
+
+def execute_device_stage_remote_command(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from ..services.remote_command_gateway import stage_remote_command
+    dev_id = params.get("device_id", "")
+    if not dev_id:
+        row = db.execute("SELECT id FROM enrolled_devices WHERE is_revoked = 0 LIMIT 1").fetchone()
+        dev_id = row["id"] if row else "dev-win11-workstation-01"
+    cmd_type = params.get("command_type", "RUN_DIAGNOSTIC_TRIAGE")
+    cmd_params = params.get("parameters") or {}
+    operator_name = (user or {}).get("username", "secops-operator")
+    return stage_remote_command(dev_id, cmd_type, cmd_params, requested_by=operator_name)
+
+def execute_device_correlate_cross_device_threats(db: sqlite3.Connection, params: Dict[str, Any]) -> Dict[str, Any]:
+    from ..engines.cross_device_correlation_engine import correlate_cross_device_threats, list_cross_device_correlations
+    corrs = correlate_cross_device_threats()
+    return {
+        "status": "OK",
+        "active_correlations_count": len(corrs),
+        "correlations": corrs
+    }
+
+def execute_device_execute_lifecycle_action(db: sqlite3.Connection, params: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    dev_id = params.get("device_id", "")
+    action = params.get("action", "").upper()
+    reason = params.get("reason", "Operator initiated lifecycle change")
+
+    if action == "PAUSE":
+        db.execute("UPDATE enrolled_devices SET monitoring_status = 'PAUSED' WHERE id = ?", (dev_id,))
+        return {"status": "PAUSED", "device_id": dev_id, "action": "PAUSE"}
+    elif action == "RESUME":
+        db.execute("UPDATE enrolled_devices SET monitoring_status = 'ACTIVE' WHERE id = ?", (dev_id,))
+        return {"status": "ACTIVE", "device_id": dev_id, "action": "RESUME"}
+    elif action == "DISCONNECT":
+        db.execute("UPDATE enrolled_devices SET monitoring_status = 'DISCONNECTED' WHERE id = ?", (dev_id,))
+        return {"status": "DISCONNECTED", "device_id": dev_id, "action": "DISCONNECT"}
+    elif action == "REVOKE":
+        from ..services.device_auth_service import revoke_device_sessions
+        db.execute("UPDATE enrolled_devices SET is_revoked = 1, revocation_reason = ?, monitoring_status = 'REVOKED' WHERE id = ?", (reason, dev_id))
+        revoke_device_sessions(dev_id)
+        return {"status": "REVOKED", "device_id": dev_id, "action": "REVOKE", "reason": reason}
+    elif action in ("RE-ENROLL", "REENROLL"):
+        from ..services.device_auth_service import generate_reenrollment_challenge
+        return generate_reenrollment_challenge(dev_id, requested_by=(user or {}).get("username", "admin"))
+    else:
+        return {"status": "ERROR", "message": f"Unsupported lifecycle action '{action}'."}
+
 # Mapping of tool names to their execution functions
 TOOL_HANDLERS: Dict[str, Any] = {
     "get_security_dashboard_metrics": execute_get_security_dashboard_metrics,
@@ -1724,7 +3862,79 @@ TOOL_HANDLERS: Dict[str, Any] = {
     "re_lab_get_analysis": execute_re_lab_get_analysis,
     "rea_get_status": execute_rea_get_status,
     "rea_inspect_target": execute_rea_inspect_target,
-    "rea_generate_report": execute_rea_generate_report
+    "rea_generate_report": execute_rea_generate_report,
+    "browser_get_active_tab": execute_browser_get_active_tab,
+    "browser_read_page_content": execute_browser_read_page_content,
+    "browser_summarize_active_tab": execute_browser_summarize_active_tab,
+    "browser_navigate": execute_browser_navigate,
+    "browser_capture_screenshot": execute_browser_capture_screenshot,
+    "browser_close_tab": execute_browser_close_tab,
+    "gmail_get_status": execute_gmail_get_status,
+    "gmail_list_inbox": execute_gmail_list_inbox,
+    "gmail_read_email": execute_gmail_read_email,
+    "gmail_summarize_emails": execute_gmail_summarize_emails,
+    "gmail_search_emails": execute_gmail_search_emails,
+    "gmail_detect_phishing": execute_gmail_detect_phishing,
+    "gmail_draft_reply": execute_gmail_draft_reply,
+    "gmail_send_email": execute_gmail_send_email,
+    "file_explorer_search_files": execute_file_explorer_search_files,
+    "file_explorer_read_document": execute_file_explorer_read_document,
+    "file_explorer_summarize_document": execute_file_explorer_summarize_document,
+    "file_explorer_find_duplicates": execute_file_explorer_find_duplicates,
+    "file_explorer_scan_file_security": execute_file_explorer_scan_file_security,
+    "file_explorer_organize_folder": execute_file_explorer_organize_folder,
+    "file_explorer_manage_folder_permission": execute_file_explorer_manage_folder_permission,
+    "orchestrator_create_task": execute_orchestrator_create_task,
+    "orchestrator_list_agents": execute_orchestrator_list_agents,
+    "calendar_get_schedule": execute_calendar_get_schedule,
+    "calendar_create_event": execute_calendar_create_event,
+    "reminder_create_smart": execute_reminder_create_smart,
+    "task_daily_summary": execute_task_daily_summary,
+    "email_summarize_unread": execute_email_summarize_unread,
+    "workflow_run_automation": execute_workflow_run_automation,
+    "knowledge_search": execute_knowledge_search,
+    "knowledge_add_document": execute_knowledge_add_document,
+    "knowledge_remove_document": execute_knowledge_remove_document,
+    "knowledge_summarize_document": execute_knowledge_summarize_document,
+    "knowledge_compare_documents": execute_knowledge_compare_documents,
+    "knowledge_create_note": execute_knowledge_create_note,
+    "knowledge_search_notes": execute_knowledge_search_notes,
+    "learning_create_study_plan": execute_learning_create_study_plan,
+    "learning_generate_quiz": execute_learning_generate_quiz,
+    "learning_generate_flashcards": execute_learning_generate_flashcards,
+    "learning_track_progress": execute_learning_track_progress,
+    "personalization_manage": execute_personalization_manage,
+    "autonomous_create_task": execute_autonomous_create_task,
+    "autonomous_manage_task": execute_autonomous_manage_task,
+    "proactive_monitor_manage": execute_proactive_monitor_manage,
+    "workflow_builder_manage": execute_workflow_builder_manage,
+    "multi_agent_security_report": execute_multi_agent_security_report,
+    "defense_posture_scan": execute_defense_posture_scan,
+    "defense_investigate_threats": execute_defense_investigate_threats,
+    "defense_stage_mitigation": execute_defense_stage_mitigation,
+    "defense_explain_risk": execute_defense_explain_risk,
+    "security_get_alerts": execute_security_get_alerts,
+    "security_analyze_process": execute_security_analyze_process,
+    "security_analyze_connection": execute_security_analyze_connection,
+    "security_correlate_events": execute_security_correlate_events,
+    "security_generate_incident_report": execute_security_generate_incident_report,
+    "security_recommend_remediation": execute_security_recommend_remediation,
+    "security_request_defensive_action": execute_security_request_defensive_action,
+    "security_behavioral_baseline_status": execute_security_behavioral_baseline_status,
+    "security_detect_behavioral_anomalies": execute_security_detect_behavioral_anomalies,
+    "security_correlate_attack_chains": execute_security_correlate_attack_chains,
+    "security_investigate_incident": execute_security_investigate_incident,
+    "security_trigger_safe_ir_playbook": execute_security_trigger_safe_ir_playbook,
+    "network_intel_lookup_ip": execute_network_intel_lookup_ip,
+    "network_analyze_traffic_anomalies": execute_network_analyze_traffic_anomalies,
+    "network_trace_attack_path": execute_network_trace_attack_path,
+    "network_investigate_dns_behavior": execute_network_investigate_dns_behavior,
+    "network_stage_traffic_mitigation": execute_network_stage_traffic_mitigation,
+    "device_fleet_inventory": execute_device_fleet_inventory,
+    "device_evaluate_zero_trust_posture": execute_device_evaluate_zero_trust_posture,
+    "device_stage_remote_command": execute_device_stage_remote_command,
+    "device_correlate_cross_device_threats": execute_device_correlate_cross_device_threats,
+    "device_execute_lifecycle_action": execute_device_execute_lifecycle_action
 }
 
 def dispatch_tool(tool_name: str, arguments: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:

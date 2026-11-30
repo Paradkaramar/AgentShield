@@ -42,9 +42,14 @@ from ..jarvis.live_intelligence import (
     fetch_live_weather,
     fetch_cybersecurity_intelligence,
     search_live_news_rss,
+    fetch_categorized_news,
+    fetch_ai_tech_intelligence,
+    refresh_intelligence_cache_job,
     search_duckduckgo_lite,
     perform_live_web_research,
-    check_windows_software_updates
+    check_windows_software_updates,
+    route_query,
+    synthesize_live_intelligence_response
 )
 from ..db.database import connect, now_iso
 from pydantic import BaseModel, Field
@@ -52,7 +57,11 @@ from pydantic import BaseModel, Field
 class LiveResearchRequest(BaseModel):
     query: str
     freshness: Optional[str] = "week"
+    language: Optional[str] = "auto"
     force_refresh: Optional[bool] = False
+
+class LiveCacheRefreshRequest(BaseModel):
+    cities: Optional[List[str]] = None
 
 class AppLaunchRequest(BaseModel):
     app_name: str
@@ -599,50 +608,77 @@ def get_live_weather_endpoint(
 @router.get("/live/cyber-advisories")
 def get_cyber_advisories_endpoint(
     query_or_cve: Optional[str] = Query(default=None),
+    cve_id: Optional[str] = Query(default=None),
     limit: int = Query(default=20, ge=1, le=50),
     force_refresh: bool = Query(default=False),
     current_user: Dict[str, Any] = Depends(get_current_user)
 ):
     """Fetches verified CISA KEV catalog advisories or NIST CVE records."""
     return fetch_cybersecurity_intelligence(
-        query_or_cve=query_or_cve,
+        query_or_cve=query_or_cve or cve_id,
         limit=limit,
         force_refresh=force_refresh
     )
 
 @router.get("/live/news")
 def get_live_news_endpoint(
-    query: str = Query(default="latest technology cybersecurity news"),
+    query: Optional[str] = Query(default=None),
+    topic: Optional[str] = Query(default=None),
     freshness: str = Query(default="today"),
     max_results: int = Query(default=15, ge=1, le=30),
+    limit: Optional[int] = Query(default=None, ge=1, le=30),
     force_refresh: bool = Query(default=False),
     current_user: Dict[str, Any] = Depends(get_current_user)
 ):
-    """Fetches real-time news articles via authenticated RSS feeds with publisher attribution."""
-    articles = search_live_news_rss(
-        topic=query,
-        freshness=freshness
+    """Fetches real-time categorized news articles via authenticated RSS feeds with deduplication and attribution."""
+    effective_topic = topic or query or "all"
+    effective_limit = limit or max_results
+    return fetch_categorized_news(
+        category=effective_topic,
+        freshness=freshness,
+        max_results=effective_limit,
+        force_refresh=force_refresh
     )
-    return {
-        "status": "SUCCESS",
-        "query": query,
-        "freshness": freshness,
-        "count": len(articles),
-        "sources": articles,
-        "retrieved_at": now_iso()
-    }
+
+@router.get("/live/ai-tech")
+def get_ai_tech_intel_endpoint(
+    topic: str = Query(default="ai models"),
+    freshness: str = Query(default="week"),
+    force_refresh: bool = Query(default=False),
+    current_user: Dict[str, Any] = Depends(get_current_user)
+):
+    """Tracks latest AI models, open-source releases, developer tools, hardware announcements, and security implications."""
+    return fetch_ai_tech_intelligence(
+        topic=topic,
+        freshness=freshness,
+        force_refresh=force_refresh
+    )
 
 @router.post("/live/research")
 def perform_live_research_endpoint(
     req: LiveResearchRequest,
     current_user: Dict[str, Any] = Depends(get_current_user)
 ):
-    """Conducts independent multi-source live web research and source comparison."""
-    return perform_live_web_research(
+    """Conducts independent multi-source live web research, synthesis, and source comparison."""
+    res = perform_live_web_research(
         query=req.query,
         freshness=req.freshness or "week",
         max_sources=12
     )
+    lang = (req.language or "en").lower()
+    if lang == "auto":
+        lang = "en"
+    rr = route_query(req.query)
+    synth = synthesize_live_intelligence_response(
+        query=req.query,
+        route_result=rr,
+        intel_data=res,
+        lang=lang
+    )
+    res["synthesis"] = synth.get("content", "")
+    res["spoken_summary"] = synth.get("speech_text", "")
+    res["citations"] = synth.get("citations", res.get("sources", []))
+    return res
 
 @router.get("/live/windows-updates")
 def get_windows_updates_endpoint(
@@ -651,6 +687,17 @@ def get_windows_updates_endpoint(
 ):
     """Checks official Microsoft Release Health and verifies installed OS status."""
     return check_windows_software_updates(software_name=software_name)
+
+@router.post("/live/refresh-cache")
+def refresh_live_intel_cache_endpoint(
+    req: Optional[LiveCacheRefreshRequest] = None,
+    current_user: Dict[str, Any] = Depends(get_current_user)
+):
+    """Scheduled/on-demand cache pre-warmer for CISA KEV catalog, categorized news, and specified weather cities."""
+    if current_user.get("role") not in {"admin", "operator", "security_analyst"}:
+        raise HTTPException(status_code=403, detail="Insufficient privileges to trigger intelligence cache refresh.")
+    cities = req.cities if req else None
+    return refresh_intelligence_cache_job(cities=cities)
 
 @router.get("/live/history")
 def get_live_intel_history(
@@ -665,18 +712,20 @@ def get_live_intel_history(
                ORDER BY id DESC LIMIT ?""",
             (limit,)
         ).fetchall()
+        items = [
+            {
+                "id": r[0],
+                "query_text": r[1],
+                "category": r[2],
+                "latency_ms": r[3],
+                "retrieved_at": r[4]
+            }
+            for r in rows
+        ]
         return {
-            "count": len(rows),
-            "history": [
-                {
-                    "id": r[0],
-                    "query_text": r[1],
-                    "category": r[2],
-                    "latency_ms": r[3],
-                    "retrieved_at": r[4]
-                }
-                for r in rows
-            ]
+            "count": len(items),
+            "history": items,
+            "queries": items
         }
 
 

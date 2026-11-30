@@ -7,9 +7,13 @@ from ..core.config import DB_PATH
 from ..core.auth import hash_password
 
 def connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=30.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("PRAGMA synchronous = NORMAL")
+    conn.execute("PRAGMA busy_timeout = 5000")
+    conn.execute("PRAGMA cache_size = -64000")
     return conn
 
 def now_iso() -> str:
@@ -642,6 +646,819 @@ def init_db():
             details_json TEXT NOT NULL DEFAULT '{}',
             timestamp TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS browser_sessions (
+            id TEXT PRIMARY KEY,
+            extension_id TEXT NOT NULL,
+            browser_name TEXT NOT NULL DEFAULT 'Google Chrome',
+            browser_version TEXT NOT NULL DEFAULT '130.0',
+            session_token_hash TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'CONNECTED',
+            is_paused INTEGER NOT NULL DEFAULT 0,
+            enrolled_at TEXT NOT NULL,
+            last_heartbeat TEXT NOT NULL,
+            permissions_granted TEXT NOT NULL DEFAULT '["read_page","active_tab"]'
+        );
+
+        CREATE TABLE IF NOT EXISTS browser_tab_state (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL,
+            tab_id INTEGER NOT NULL,
+            title TEXT NOT NULL,
+            url TEXT NOT NULL,
+            domain TEXT NOT NULL,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            is_incognito INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS browser_page_cache (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL,
+            tab_id INTEGER NOT NULL,
+            url TEXT NOT NULL,
+            domain TEXT NOT NULL,
+            page_title TEXT NOT NULL,
+            page_text_extracted TEXT NOT NULL,
+            selected_text TEXT DEFAULT '',
+            captured_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS browser_actions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            action_uuid TEXT UNIQUE NOT NULL,
+            session_id TEXT,
+            action_type TEXT NOT NULL,
+            target_url TEXT,
+            params_json TEXT NOT NULL DEFAULT '{}',
+            status TEXT NOT NULL DEFAULT 'PENDING',
+            requires_approval INTEGER NOT NULL DEFAULT 0,
+            approval_id INTEGER,
+            result_json TEXT DEFAULT '{}',
+            error_message TEXT,
+            created_at TEXT NOT NULL,
+            executed_at TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS browser_consent_records (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            permission_key TEXT UNIQUE NOT NULL,
+            display_name TEXT NOT NULL,
+            description TEXT NOT NULL,
+            granted INTEGER NOT NULL DEFAULT 1,
+            requires_approval INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS gmail_accounts (
+            id TEXT PRIMARY KEY,
+            email_address TEXT UNIQUE NOT NULL,
+            encrypted_access_token TEXT NOT NULL,
+            encrypted_refresh_token TEXT,
+            token_expiry TEXT,
+            scopes TEXT NOT NULL DEFAULT '[]',
+            is_connected INTEGER NOT NULL DEFAULT 1,
+            connected_at TEXT NOT NULL,
+            last_synced_at TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS gmail_oauth_states (
+            state TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            code_verifier TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS gmail_emails_cache (
+            id TEXT PRIMARY KEY,
+            thread_id TEXT,
+            account_email TEXT NOT NULL,
+            sender TEXT NOT NULL,
+            sender_name TEXT,
+            recipient TEXT NOT NULL,
+            subject TEXT NOT NULL,
+            snippet TEXT,
+            body_text TEXT,
+            internal_date TEXT NOT NULL,
+            is_unread INTEGER NOT NULL DEFAULT 1,
+            is_important INTEGER NOT NULL DEFAULT 0,
+            labels_json TEXT NOT NULL DEFAULT '[]',
+            has_attachments INTEGER NOT NULL DEFAULT 0,
+            attachments_json TEXT NOT NULL DEFAULT '[]',
+            phishing_risk_score INTEGER NOT NULL DEFAULT 0,
+            phishing_verdict TEXT NOT NULL DEFAULT 'SAFE',
+            phishing_flags_json TEXT NOT NULL DEFAULT '[]',
+            ai_summary TEXT,
+            priority TEXT NOT NULL DEFAULT 'NORMAL',
+            synced_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS gmail_actions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            action_uuid TEXT UNIQUE NOT NULL,
+            action_type TEXT NOT NULL,
+            account_email TEXT,
+            params_json TEXT NOT NULL DEFAULT '{}',
+            requires_approval INTEGER NOT NULL DEFAULT 0,
+            approval_id INTEGER,
+            status TEXT NOT NULL DEFAULT 'PENDING',
+            result_json TEXT DEFAULT '{}',
+            error_message TEXT,
+            created_at TEXT NOT NULL,
+            executed_at TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS gmail_consent_records (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            permission_key TEXT UNIQUE NOT NULL,
+            display_name TEXT NOT NULL,
+            description TEXT NOT NULL,
+            granted INTEGER NOT NULL DEFAULT 1,
+            requires_approval INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS file_permitted_folders (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            folder_id TEXT UNIQUE NOT NULL,
+            original_path TEXT NOT NULL,
+            canonical_path TEXT UNIQUE NOT NULL,
+            display_name TEXT NOT NULL,
+            access_scope TEXT NOT NULL DEFAULT 'read_only',
+            is_active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_permitted_folders_canonical ON file_permitted_folders(canonical_path);
+        CREATE INDEX IF NOT EXISTS idx_permitted_folders_active ON file_permitted_folders(is_active);
+
+        CREATE TABLE IF NOT EXISTS file_explorer_actions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            action_uuid TEXT UNIQUE NOT NULL,
+            action_type TEXT NOT NULL,
+            source_path TEXT NOT NULL,
+            destination_path TEXT,
+            approval_id INTEGER,
+            params_json TEXT NOT NULL DEFAULT '{}',
+            status TEXT NOT NULL DEFAULT 'PENDING_APPROVAL',
+            result_json TEXT DEFAULT '{}',
+            error_details TEXT,
+            created_at TEXT NOT NULL,
+            completed_at TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_file_actions_uuid ON file_explorer_actions(action_uuid);
+        CREATE INDEX IF NOT EXISTS idx_file_actions_status ON file_explorer_actions(status);
+
+        CREATE TABLE IF NOT EXISTS file_security_scans (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            scan_uuid TEXT UNIQUE NOT NULL,
+            file_path TEXT NOT NULL,
+            sha256_hash TEXT NOT NULL,
+            file_size INTEGER NOT NULL,
+            entropy_score REAL NOT NULL,
+            yara_findings TEXT NOT NULL DEFAULT '[]',
+            clamav_result TEXT NOT NULL DEFAULT '{}',
+            verdict TEXT NOT NULL DEFAULT 'CLEAN',
+            threat_reasons TEXT NOT NULL DEFAULT '[]',
+            scanned_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_file_scans_hash ON file_security_scans(sha256_hash);
+        CREATE INDEX IF NOT EXISTS idx_file_scans_path ON file_security_scans(file_path);
+
+        CREATE TABLE IF NOT EXISTS orchestrator_agents (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            role TEXT NOT NULL,
+            capabilities_json TEXT NOT NULL DEFAULT '[]',
+            permissions_json TEXT NOT NULL DEFAULT '{}',
+            health_status TEXT NOT NULL DEFAULT 'HEALTHY',
+            enabled INTEGER NOT NULL DEFAULT 1,
+            last_activity TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS orchestrator_tasks (
+            id TEXT PRIMARY KEY,
+            user_objective TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'PENDING',
+            plan_steps_json TEXT NOT NULL DEFAULT '[]',
+            current_step_index INTEGER NOT NULL DEFAULT 0,
+            total_steps INTEGER NOT NULL DEFAULT 0,
+            required_agents_json TEXT NOT NULL DEFAULT '[]',
+            results_json TEXT NOT NULL DEFAULT '{}',
+            error_details TEXT,
+            created_by TEXT NOT NULL DEFAULT 'operator',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            completed_at TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_orchestrator_tasks_status ON orchestrator_tasks(status);
+
+        CREATE TABLE IF NOT EXISTS orchestrator_task_steps (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            task_id TEXT NOT NULL,
+            step_number INTEGER NOT NULL,
+            agent_id TEXT NOT NULL,
+            tool_name TEXT NOT NULL,
+            description TEXT NOT NULL,
+            arguments_json TEXT NOT NULL DEFAULT '{}',
+            dependencies_json TEXT NOT NULL DEFAULT '[]',
+            is_sensitive INTEGER NOT NULL DEFAULT 0,
+            approval_id INTEGER,
+            status TEXT NOT NULL DEFAULT 'PENDING',
+            result_json TEXT DEFAULT '{}',
+            error_message TEXT,
+            duration_ms INTEGER NOT NULL DEFAULT 0,
+            executed_at TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_orchestrator_task_steps_task ON orchestrator_task_steps(task_id);
+        CREATE INDEX IF NOT EXISTS idx_orchestrator_task_steps_status ON orchestrator_task_steps(status);
+
+        -- Stage 13: Personal Productivity & Workflow Automation Tables
+        CREATE TABLE IF NOT EXISTS calendar_accounts (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            account_email TEXT NOT NULL,
+            encrypted_access_token TEXT NOT NULL,
+            encrypted_refresh_token TEXT,
+            token_expiry TEXT,
+            scopes_json TEXT NOT NULL DEFAULT '[]',
+            is_connected INTEGER NOT NULL DEFAULT 1,
+            connected_at TEXT NOT NULL,
+            last_synced_at TEXT,
+            UNIQUE(user_id, provider, account_email)
+        );
+
+        CREATE TABLE IF NOT EXISTS calendar_oauth_states (
+            state TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            code_verifier TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS calendar_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_id TEXT UNIQUE NOT NULL,
+            account_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            title TEXT NOT NULL,
+            description TEXT DEFAULT '',
+            start_time TEXT NOT NULL,
+            end_time TEXT NOT NULL,
+            timezone TEXT NOT NULL DEFAULT 'Asia/Kolkata',
+            location TEXT DEFAULT '',
+            attendees_json TEXT NOT NULL DEFAULT '[]',
+            meeting_link TEXT DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'CONFIRMED',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_cal_events_user_start ON calendar_events(user_id, start_time);
+
+        CREATE TABLE IF NOT EXISTS reminder_notifications (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            reminder_id INTEGER NOT NULL,
+            user_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            message TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'DELIVERED',
+            delivered_at TEXT NOT NULL,
+            acknowledged_at TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS meeting_records (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            meeting_id TEXT UNIQUE NOT NULL,
+            user_id TEXT NOT NULL,
+            event_id TEXT,
+            title TEXT NOT NULL,
+            meeting_time TEXT,
+            agenda TEXT DEFAULT '',
+            notes TEXT DEFAULT '',
+            action_items_json TEXT NOT NULL DEFAULT '[]',
+            follow_up_draft TEXT DEFAULT '',
+            participant_consent INTEGER NOT NULL DEFAULT 0,
+            transcription_enabled INTEGER NOT NULL DEFAULT 0,
+            transcription_status TEXT NOT NULL DEFAULT 'DISABLED',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS productivity_workflows (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            workflow_id TEXT UNIQUE NOT NULL,
+            user_id TEXT NOT NULL,
+            workflow_type TEXT NOT NULL,
+            title TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'PENDING_CONSENT',
+            user_consent INTEGER NOT NULL DEFAULT 0,
+            trigger_type TEXT NOT NULL DEFAULT 'MANUAL',
+            trigger_config_json TEXT NOT NULL DEFAULT '{}',
+            steps_json TEXT NOT NULL DEFAULT '[]',
+            result_json TEXT NOT NULL DEFAULT '{}',
+            approval_id INTEGER,
+            error_message TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            completed_at TEXT
+        );
+
+        -- Stage 14: Knowledge Base & Personal Learning Assistant Tables
+        CREATE TABLE IF NOT EXISTS kb_collections (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            collection_id TEXT UNIQUE NOT NULL,
+            user_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            description TEXT DEFAULT '',
+            created_at TEXT NOT NULL,
+            UNIQUE(user_id, name)
+        );
+
+        CREATE TABLE IF NOT EXISTS kb_documents (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            doc_id TEXT UNIQUE NOT NULL,
+            user_id TEXT NOT NULL,
+            collection_id TEXT,
+            title TEXT NOT NULL,
+            source_type TEXT NOT NULL DEFAULT 'FILE',
+            source_path TEXT DEFAULT '',
+            folder_id TEXT DEFAULT '',
+            file_format TEXT DEFAULT 'txt',
+            content_hash TEXT NOT NULL,
+            version INTEGER NOT NULL DEFAULT 1,
+            tags_json TEXT NOT NULL DEFAULT '[]',
+            chunk_count INTEGER NOT NULL DEFAULT 0,
+            dlp_redactions_count INTEGER NOT NULL DEFAULT 0,
+            injection_flags_count INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'INDEXED',
+            consent_external_ai INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            indexed_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_kb_docs_user ON kb_documents(user_id, status);
+
+        CREATE TABLE IF NOT EXISTS kb_chunks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            chunk_id TEXT UNIQUE NOT NULL,
+            doc_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            chunk_index INTEGER NOT NULL,
+            section_ref TEXT DEFAULT '',
+            content TEXT NOT NULL,
+            embedding_json TEXT NOT NULL DEFAULT '[]',
+            embedding_provider TEXT NOT NULL DEFAULT 'local_tfidf_hash',
+            token_count INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_kb_chunks_doc ON kb_chunks(doc_id, user_id);
+
+        CREATE TABLE IF NOT EXISTS kb_search_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id TEXT NOT NULL,
+            query TEXT NOT NULL,
+            search_mode TEXT NOT NULL DEFAULT 'hybrid',
+            results_count INTEGER NOT NULL DEFAULT 0,
+            top_doc_ids_json TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS learning_study_plans (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            plan_id TEXT UNIQUE NOT NULL,
+            user_id TEXT NOT NULL,
+            topic TEXT NOT NULL,
+            goal TEXT DEFAULT '',
+            duration_days INTEGER NOT NULL DEFAULT 7,
+            schedule_json TEXT NOT NULL DEFAULT '[]',
+            progress_percent INTEGER NOT NULL DEFAULT 0,
+            completed_topics_json TEXT NOT NULL DEFAULT '[]',
+            pending_topics_json TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS learning_quizzes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            quiz_id TEXT UNIQUE NOT NULL,
+            user_id TEXT NOT NULL,
+            doc_id TEXT,
+            topic TEXT NOT NULL,
+            question_type TEXT NOT NULL DEFAULT 'mcq',
+            questions_json TEXT NOT NULL DEFAULT '[]',
+            score REAL,
+            total_questions INTEGER NOT NULL DEFAULT 0,
+            attempted_at TEXT,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS learning_flashcards (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            card_id TEXT UNIQUE NOT NULL,
+            user_id TEXT NOT NULL,
+            doc_id TEXT,
+            topic TEXT NOT NULL,
+            front_question TEXT NOT NULL,
+            back_answer TEXT NOT NULL,
+            ease_factor REAL NOT NULL DEFAULT 2.5,
+            interval_days INTEGER NOT NULL DEFAULT 1,
+            repetitions INTEGER NOT NULL DEFAULT 0,
+            next_review_at TEXT NOT NULL,
+            last_reviewed_at TEXT,
+            needs_revision INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+
+        -- Stage 15: Advanced Personalization & Autonomous AI Agents Tables
+        CREATE TABLE IF NOT EXISTS user_personalization_profiles (
+            user_id TEXT PRIMARY KEY,
+            personalization_enabled INTEGER NOT NULL DEFAULT 1,
+            preferred_language TEXT NOT NULL DEFAULT 'auto',
+            response_style TEXT NOT NULL DEFAULT 'balanced',
+            preferred_ai_provider TEXT NOT NULL DEFAULT 'auto',
+            preferred_model TEXT NOT NULL DEFAULT 'qwen2.5:3b',
+            enabled_agents_json TEXT NOT NULL DEFAULT '[]',
+            frequently_used_commands_json TEXT NOT NULL DEFAULT '[]',
+            notification_prefs_json TEXT NOT NULL DEFAULT '{}',
+            quiet_hours_start TEXT NOT NULL DEFAULT '22:00',
+            quiet_hours_end TEXT NOT NULL DEFAULT '07:00',
+            automation_prefs_json TEXT NOT NULL DEFAULT '{}',
+            user_goals_json TEXT NOT NULL DEFAULT '[]',
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS autonomous_tasks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            task_id TEXT UNIQUE NOT NULL,
+            user_id TEXT NOT NULL,
+            objective TEXT NOT NULL,
+            selected_agent_id TEXT NOT NULL,
+            required_permissions_json TEXT NOT NULL DEFAULT '[]',
+            plan_json TEXT NOT NULL DEFAULT '[]',
+            status TEXT NOT NULL DEFAULT 'CREATED',
+            priority TEXT NOT NULL DEFAULT 'NORMAL',
+            schedule_interval_minutes INTEGER NOT NULL DEFAULT 0,
+            next_run_at TEXT,
+            next_scheduled_action TEXT DEFAULT '',
+            approval_id INTEGER,
+            idempotency_key TEXT UNIQUE NOT NULL,
+            retry_count INTEGER NOT NULL DEFAULT 0,
+            max_retries INTEGER NOT NULL DEFAULT 2,
+            is_idempotent INTEGER NOT NULL DEFAULT 1,
+            timeout_seconds INTEGER NOT NULL DEFAULT 30,
+            user_consent INTEGER NOT NULL DEFAULT 0,
+            result_json TEXT NOT NULL DEFAULT '{}',
+            error_message TEXT,
+            audit_history_json TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            completed_at TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_auto_tasks_user_status ON autonomous_tasks(user_id, status);
+
+        CREATE TABLE IF NOT EXISTS proactive_monitor_rules (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            rule_id TEXT UNIQUE NOT NULL,
+            user_id TEXT NOT NULL,
+            category TEXT NOT NULL,
+            title TEXT NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 0,
+            paused INTEGER NOT NULL DEFAULT 0,
+            frequency_minutes INTEGER NOT NULL DEFAULT 30,
+            target_config_json TEXT NOT NULL DEFAULT '{}',
+            user_consent INTEGER NOT NULL DEFAULT 0,
+            last_checked_at TEXT,
+            last_alert_hash TEXT DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS proactive_alerts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            alert_id TEXT UNIQUE NOT NULL,
+            user_id TEXT NOT NULL,
+            rule_id TEXT,
+            category TEXT NOT NULL,
+            severity TEXT NOT NULL DEFAULT 'MEDIUM',
+            title TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            explanation TEXT NOT NULL,
+            dedup_hash TEXT NOT NULL,
+            delivered INTEGER NOT NULL DEFAULT 0,
+            quiet_hours_deferred INTEGER NOT NULL DEFAULT 0,
+            acknowledged INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_proactive_alerts_user ON proactive_alerts(user_id, created_at);
+
+        CREATE TABLE IF NOT EXISTS autonomous_workflows (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            workflow_id TEXT UNIQUE NOT NULL,
+            user_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            description TEXT DEFAULT '',
+            template_key TEXT DEFAULT 'CUSTOM',
+            steps_json TEXT NOT NULL DEFAULT '[]',
+            trigger_type TEXT NOT NULL DEFAULT 'MANUAL',
+            trigger_config_json TEXT NOT NULL DEFAULT '{}',
+            condition_json TEXT NOT NULL DEFAULT '{}',
+            enabled INTEGER NOT NULL DEFAULT 0,
+            paused INTEGER NOT NULL DEFAULT 0,
+            user_consent INTEGER NOT NULL DEFAULT 0,
+            last_run_at TEXT,
+            next_run_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS autonomous_workflow_runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id TEXT UNIQUE NOT NULL,
+            workflow_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            status TEXT NOT NULL,
+            step_logs_json TEXT NOT NULL DEFAULT '[]',
+            result_json TEXT NOT NULL DEFAULT '{}',
+            error_message TEXT,
+            started_at TEXT NOT NULL,
+            completed_at TEXT
+        );
+
+        -- Stage 16: Advanced AI Defense Center Tables
+        CREATE TABLE IF NOT EXISTS defense_telemetry_snapshots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            snapshot_id TEXT UNIQUE NOT NULL,
+            device_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            risk_score INTEGER NOT NULL DEFAULT 0,
+            posture_level TEXT NOT NULL DEFAULT 'LOW',
+            summary_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS defense_correlations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            correlation_id TEXT UNIQUE NOT NULL,
+            corr_hash TEXT UNIQUE NOT NULL,
+            device_id TEXT NOT NULL,
+            incident_id INTEGER,
+            title TEXT NOT NULL,
+            severity TEXT NOT NULL DEFAULT 'MEDIUM',
+            risk_score INTEGER NOT NULL DEFAULT 0,
+            confidence REAL NOT NULL DEFAULT 0.75,
+            factors_json TEXT NOT NULL DEFAULT '[]',
+            evidence_chain_json TEXT NOT NULL DEFAULT '[]',
+            status TEXT NOT NULL DEFAULT 'OPEN',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_def_corr_device ON defense_correlations(device_id, status);
+
+        CREATE TABLE IF NOT EXISTS defense_mitigation_actions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            action_id TEXT UNIQUE NOT NULL,
+            correlation_id TEXT DEFAULT '',
+            approval_id INTEGER,
+            action_type TEXT NOT NULL,
+            target TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'WAITING_FOR_APPROVAL',
+            requested_by TEXT NOT NULL,
+            approved_by TEXT,
+            rollback_info_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL,
+            executed_at TEXT
+        );
+
+        -- Stage 17: Behavioral Threat Detection & Automated Incident Response Tables
+        CREATE TABLE IF NOT EXISTS endpoint_behavioral_baselines (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            device_id TEXT UNIQUE NOT NULL,
+            normal_processes_json TEXT NOT NULL DEFAULT '[]',
+            normal_parent_child_json TEXT NOT NULL DEFAULT '[]',
+            normal_ports_json TEXT NOT NULL DEFAULT '[]',
+            normal_remote_ips_json TEXT NOT NULL DEFAULT '[]',
+            avg_cpu_percent REAL NOT NULL DEFAULT 15.0,
+            avg_memory_percent REAL NOT NULL DEFAULT 35.0,
+            normal_firewall_enabled INTEGER NOT NULL DEFAULT 1,
+            sample_count INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS behavioral_anomalies (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            anomaly_id TEXT UNIQUE NOT NULL,
+            device_id TEXT NOT NULL,
+            domain TEXT NOT NULL,
+            anomaly_type TEXT NOT NULL,
+            anomaly_score INTEGER NOT NULL DEFAULT 0,
+            severity TEXT NOT NULL DEFAULT 'LOW',
+            confidence REAL NOT NULL DEFAULT 0.70,
+            evidence_type TEXT NOT NULL DEFAULT 'HEURISTIC_DETECTION',
+            explanation TEXT NOT NULL,
+            baseline_diff_json TEXT NOT NULL DEFAULT '{}',
+            evidence_json TEXT NOT NULL DEFAULT '{}',
+            false_positive_attenuated INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'OPEN',
+            dismissal_note TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_beh_anom_device ON behavioral_anomalies(device_id, domain);
+
+        CREATE TABLE IF NOT EXISTS attack_chains (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            chain_id TEXT UNIQUE NOT NULL,
+            chain_hash TEXT UNIQUE NOT NULL,
+            device_id TEXT NOT NULL,
+            incident_id INTEGER,
+            title TEXT NOT NULL,
+            overall_confidence REAL NOT NULL DEFAULT 0.75,
+            severity TEXT NOT NULL DEFAULT 'MEDIUM',
+            stages_json TEXT NOT NULL DEFAULT '[]',
+            mitre_mappings_json TEXT NOT NULL DEFAULT '[]',
+            timeline_json TEXT NOT NULL DEFAULT '[]',
+            evidence_relationships_json TEXT NOT NULL DEFAULT '[]',
+            status TEXT NOT NULL DEFAULT 'OPEN',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_attack_chains_device ON attack_chains(device_id, status);
+
+        CREATE TABLE IF NOT EXISTS playbook_executions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            execution_id TEXT UNIQUE NOT NULL,
+            playbook_id INTEGER,
+            playbook_name TEXT NOT NULL,
+            incident_id INTEGER,
+            chain_id TEXT DEFAULT '',
+            device_id TEXT DEFAULT '',
+            trigger_event TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'WAITING_FOR_APPROVAL',
+            safe_actions_log_json TEXT NOT NULL DEFAULT '[]',
+            staged_action_ids_json TEXT NOT NULL DEFAULT '[]',
+            requested_by TEXT NOT NULL,
+            approved_by TEXT,
+            created_at TEXT NOT NULL,
+            completed_at TEXT
+        );
+
+        -- Stage 18: Advanced Network Intelligence & Live Threat Map Tables
+        CREATE TABLE IF NOT EXISTS threat_intelligence_indicators (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            indicator TEXT UNIQUE NOT NULL,
+            indicator_type TEXT NOT NULL,
+            threat_score INTEGER NOT NULL DEFAULT 0,
+            threat_category TEXT NOT NULL,
+            confidence REAL NOT NULL DEFAULT 0.80,
+            source TEXT NOT NULL,
+            is_malicious INTEGER NOT NULL DEFAULT 0,
+            metadata_json TEXT NOT NULL DEFAULT '{}',
+            first_seen TEXT NOT NULL,
+            last_reported TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_threat_intel_ind ON threat_intelligence_indicators(indicator);
+        CREATE INDEX IF NOT EXISTS idx_threat_intel_cat ON threat_intelligence_indicators(threat_category, is_malicious);
+
+        CREATE TABLE IF NOT EXISTS network_traffic_flows (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            flow_id TEXT UNIQUE NOT NULL,
+            device_id TEXT NOT NULL,
+            src_ip TEXT NOT NULL,
+            src_port INTEGER NOT NULL,
+            dst_ip TEXT NOT NULL,
+            dst_port INTEGER NOT NULL,
+            protocol TEXT NOT NULL DEFAULT 'tcp',
+            direction TEXT NOT NULL DEFAULT 'OUTBOUND',
+            process_name TEXT,
+            pid INTEGER,
+            bytes_sent INTEGER NOT NULL DEFAULT 0,
+            bytes_recv INTEGER NOT NULL DEFAULT 0,
+            packets_count INTEGER NOT NULL DEFAULT 1,
+            duration_seconds REAL NOT NULL DEFAULT 0.0,
+            is_anomalous INTEGER NOT NULL DEFAULT 0,
+            anomaly_type TEXT DEFAULT '',
+            anomaly_score INTEGER NOT NULL DEFAULT 0,
+            reputation_score INTEGER NOT NULL DEFAULT 0,
+            geolocation_json TEXT NOT NULL DEFAULT '{}',
+            first_seen TEXT NOT NULL,
+            last_seen TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_flows_dev ON network_traffic_flows(device_id, direction);
+        CREATE INDEX IF NOT EXISTS idx_flows_dst ON network_traffic_flows(dst_ip, dst_port);
+
+        CREATE TABLE IF NOT EXISTS network_dns_queries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            query_id TEXT UNIQUE NOT NULL,
+            device_id TEXT NOT NULL,
+            query_domain TEXT NOT NULL,
+            query_type TEXT NOT NULL DEFAULT 'A',
+            resolved_ips_json TEXT NOT NULL DEFAULT '[]',
+            entropy_score REAL NOT NULL DEFAULT 0.0,
+            is_dga INTEGER NOT NULL DEFAULT 0,
+            is_suspicious INTEGER NOT NULL DEFAULT 0,
+            threat_category TEXT DEFAULT '',
+            observed_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_dns_domain ON network_dns_queries(query_domain);
+        CREATE INDEX IF NOT EXISTS idx_dns_dga ON network_dns_queries(is_dga, is_suspicious);
+
+        CREATE TABLE IF NOT EXISTS network_attack_paths (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            path_id TEXT UNIQUE NOT NULL,
+            device_id TEXT NOT NULL,
+            incident_id INTEGER,
+            entry_point_ip TEXT NOT NULL,
+            target_ip TEXT NOT NULL,
+            hops_json TEXT NOT NULL DEFAULT '[]',
+            threat_level TEXT NOT NULL DEFAULT 'MEDIUM',
+            mitre_tactics_json TEXT NOT NULL DEFAULT '[]',
+            summary TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'ACTIVE',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_attack_path_dev ON network_attack_paths(device_id, status);
+
+        -- Stage 19: Multi-Device Management, Zero Trust Policies & Secure Remote Access
+        CREATE TABLE IF NOT EXISTS device_session_tokens (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            device_id TEXT NOT NULL,
+            session_token TEXT UNIQUE NOT NULL,
+            created_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            is_active INTEGER NOT NULL DEFAULT 1
+        );
+        CREATE INDEX IF NOT EXISTS idx_dev_session_tok ON device_session_tokens(session_token, is_active);
+        CREATE INDEX IF NOT EXISTS idx_dev_session_dev ON device_session_tokens(device_id);
+
+        CREATE TABLE IF NOT EXISTS zero_trust_device_policies (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            policy_name TEXT NOT NULL,
+            resource_name TEXT NOT NULL,
+            min_posture_score INTEGER NOT NULL DEFAULT 75,
+            allowed_groups_json TEXT NOT NULL DEFAULT '["*"]',
+            allowed_cidrs_json TEXT NOT NULL DEFAULT '["*"]',
+            require_mfa INTEGER NOT NULL DEFAULT 0,
+            require_operator_approval INTEGER NOT NULL DEFAULT 0,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_zt_resource ON zero_trust_device_policies(resource_name, enabled);
+
+        CREATE TABLE IF NOT EXISTS device_remote_commands (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            command_id TEXT UNIQUE NOT NULL,
+            device_id TEXT NOT NULL,
+            command_type TEXT NOT NULL,
+            parameters_json TEXT NOT NULL DEFAULT '{}',
+            status TEXT NOT NULL DEFAULT 'PENDING_APPROVAL',
+            approval_id INTEGER,
+            requested_by TEXT NOT NULL,
+            approved_by TEXT,
+            result_json TEXT DEFAULT '{}',
+            created_at TEXT NOT NULL,
+            executed_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_remote_cmd_dev ON device_remote_commands(device_id, status);
+
+        CREATE TABLE IF NOT EXISTS cross_device_threat_correlations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            correlation_id TEXT UNIQUE NOT NULL,
+            campaign_name TEXT NOT NULL,
+            threat_type TEXT NOT NULL,
+            severity TEXT NOT NULL DEFAULT 'MEDIUM',
+            affected_device_ids_json TEXT NOT NULL DEFAULT '[]',
+            indicator_value TEXT NOT NULL,
+            evidence_json TEXT NOT NULL DEFAULT '{}',
+            confidence_score REAL NOT NULL DEFAULT 0.8,
+            status TEXT NOT NULL DEFAULT 'OPEN',
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_cross_threat_type ON cross_device_threat_correlations(threat_type, status);
         """)
 
         # Migration helper for older starter DB columns if already created
@@ -689,6 +1506,86 @@ def init_db():
             approval_cols = [c[1] for c in db.execute("PRAGMA table_info(approvals)").fetchall()]
             if "risk_score" not in approval_cols:
                 db.execute("ALTER TABLE approvals ADD COLUMN risk_score INTEGER NOT NULL DEFAULT 65")
+            if "payload" not in approval_cols:
+                db.execute("ALTER TABLE approvals ADD COLUMN payload TEXT DEFAULT ''")
+            if "approver" not in approval_cols:
+                db.execute("ALTER TABLE approvals ADD COLUMN approver TEXT")
+            if "decision_note" not in approval_cols:
+                db.execute("ALTER TABLE approvals ADD COLUMN decision_note TEXT")
+            if "expires_at" not in approval_cols:
+                db.execute("ALTER TABLE approvals ADD COLUMN expires_at TEXT")
+
+            # Stage 13: Smart Reminders & Task Management column extensions
+            rem_cols = [c[1] for c in db.execute("PRAGMA table_info(jarvis_reminders)").fetchall()]
+            if "recurrence_rule" not in rem_cols:
+                db.execute("ALTER TABLE jarvis_reminders ADD COLUMN recurrence_rule TEXT NOT NULL DEFAULT 'NONE'")
+            if "timezone" not in rem_cols:
+                db.execute("ALTER TABLE jarvis_reminders ADD COLUMN timezone TEXT NOT NULL DEFAULT 'Asia/Kolkata'")
+            if "category" not in rem_cols:
+                db.execute("ALTER TABLE jarvis_reminders ADD COLUMN category TEXT NOT NULL DEFAULT 'general'")
+            if "remind_before_minutes" not in rem_cols:
+                db.execute("ALTER TABLE jarvis_reminders ADD COLUMN remind_before_minutes INTEGER NOT NULL DEFAULT 0")
+            if "next_trigger_at" not in rem_cols:
+                db.execute("ALTER TABLE jarvis_reminders ADD COLUMN next_trigger_at TEXT")
+            if "last_triggered_at" not in rem_cols:
+                db.execute("ALTER TABLE jarvis_reminders ADD COLUMN last_triggered_at TEXT")
+            if "dedup_hash" not in rem_cols:
+                db.execute("ALTER TABLE jarvis_reminders ADD COLUMN dedup_hash TEXT")
+            if "status" not in rem_cols:
+                db.execute("ALTER TABLE jarvis_reminders ADD COLUMN status TEXT NOT NULL DEFAULT 'ACTIVE'")
+
+            todo_cols = [c[1] for c in db.execute("PRAGMA table_info(jarvis_todos)").fetchall()]
+            if "category" not in todo_cols:
+                db.execute("ALTER TABLE jarvis_todos ADD COLUMN category TEXT NOT NULL DEFAULT 'general'")
+            if "deadline" not in todo_cols:
+                db.execute("ALTER TABLE jarvis_todos ADD COLUMN deadline TEXT")
+            if "progress_percent" not in todo_cols:
+                db.execute("ALTER TABLE jarvis_todos ADD COLUMN progress_percent INTEGER NOT NULL DEFAULT 0")
+            if "description" not in todo_cols:
+                db.execute("ALTER TABLE jarvis_todos ADD COLUMN description TEXT DEFAULT ''")
+            if "updated_at" not in todo_cols:
+                db.execute("ALTER TABLE jarvis_todos ADD COLUMN updated_at TEXT")
+
+            # Stage 16: Incident Management & Endpoint Process Hash/Parent extensions
+            inc_cols = [c[1] for c in db.execute("PRAGMA table_info(incidents)").fetchall()]
+            if "grouped_alert_ids_json" not in inc_cols:
+                db.execute("ALTER TABLE incidents ADD COLUMN grouped_alert_ids_json TEXT NOT NULL DEFAULT '[]'")
+            if "analyst_notes_json" not in inc_cols:
+                db.execute("ALTER TABLE incidents ADD COLUMN analyst_notes_json TEXT NOT NULL DEFAULT '[]'")
+            if "remediation_progress_json" not in inc_cols:
+                db.execute("ALTER TABLE incidents ADD COLUMN remediation_progress_json TEXT NOT NULL DEFAULT '{}'")
+            if "closed_at" not in inc_cols:
+                db.execute("ALTER TABLE incidents ADD COLUMN closed_at TEXT")
+            if "reopened_count" not in inc_cols:
+                db.execute("ALTER TABLE incidents ADD COLUMN reopened_count INTEGER NOT NULL DEFAULT 0")
+
+            proc_cols = [c[1] for c in db.execute("PRAGMA table_info(device_processes)").fetchall()]
+            if "file_hash" not in proc_cols:
+                db.execute("ALTER TABLE device_processes ADD COLUMN file_hash TEXT DEFAULT ''")
+            if "parent_name" not in proc_cols:
+                db.execute("ALTER TABLE device_processes ADD COLUMN parent_name TEXT DEFAULT ''")
+
+            # Stage 17: Behavioral Anomalies false-positive workflow columns
+            beh_cols = [c[1] for c in db.execute("PRAGMA table_info(behavioral_anomalies)").fetchall()]
+            if "status" not in beh_cols:
+                db.execute("ALTER TABLE behavioral_anomalies ADD COLUMN status TEXT NOT NULL DEFAULT 'OPEN'")
+            if "dismissal_note" not in beh_cols:
+                db.execute("ALTER TABLE behavioral_anomalies ADD COLUMN dismissal_note TEXT NOT NULL DEFAULT ''")
+
+            # Stage 19: Multi-Device Management & Posture columns
+            dev_cols = [c[1] for c in db.execute("PRAGMA table_info(enrolled_devices)").fetchall()]
+            if "device_group" not in dev_cols:
+                db.execute("ALTER TABLE enrolled_devices ADD COLUMN device_group TEXT NOT NULL DEFAULT 'Default'")
+            if "tags_json" not in dev_cols:
+                db.execute("ALTER TABLE enrolled_devices ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'")
+            if "posture_score" not in dev_cols:
+                db.execute("ALTER TABLE enrolled_devices ADD COLUMN posture_score INTEGER NOT NULL DEFAULT 100")
+            if "compliance_status" not in dev_cols:
+                db.execute("ALTER TABLE enrolled_devices ADD COLUMN compliance_status TEXT NOT NULL DEFAULT 'COMPLIANT'")
+            if "bitlocker_status" not in dev_cols:
+                db.execute("ALTER TABLE enrolled_devices ADD COLUMN bitlocker_status TEXT NOT NULL DEFAULT 'UNKNOWN'")
+            if "antivirus_status" not in dev_cols:
+                db.execute("ALTER TABLE enrolled_devices ADD COLUMN antivirus_status TEXT NOT NULL DEFAULT 'ACTIVE'")
         except Exception:
             pass
 
@@ -884,6 +1781,35 @@ def init_db():
                     )
                 ]
             )
+
+        # Seed Stage 17 Behavioral & Endpoint IR Playbooks safely without touching existing IDs
+        s17_playbooks = [
+            (
+                "Behavioral Malware Triage & Indicator Block",
+                "ATTACK_CHAIN_HIGH",
+                json.dumps({"min_confidence": 0.75, "mitre_tactics": ["Execution", "Command and Control"]}),
+                json.dumps(["collect_evidence_snapshot", "notify_secops", "block_malicious_indicator"])
+            ),
+            (
+                "Host Firewall Tampering Review",
+                "FIREWALL_DRIFT_DETECTED",
+                json.dumps({"firewall_disabled": True}),
+                json.dumps(["collect_evidence_snapshot", "notify_secops", "modify_firewall"])
+            ),
+            (
+                "Persistence File Quarantine Triage",
+                "PERSISTENCE_ANOMALY",
+                json.dumps({"min_anomaly_score": 60}),
+                json.dumps(["collect_evidence_snapshot", "quarantine_file"])
+            )
+        ]
+        for pb_name, pb_trig, pb_cond, pb_acts in s17_playbooks:
+            exists_pb = db.execute("SELECT id FROM playbooks WHERE name = ?", (pb_name,)).fetchone()
+            if not exists_pb:
+                db.execute(
+                    "INSERT INTO playbooks (name, trigger_event, condition_json, actions_json, enabled) VALUES (?, ?, ?, ?, 1)",
+                    (pb_name, pb_trig, pb_cond, pb_acts)
+                )
 
         # Seed initial policy version (Policy-as-Code GitOps baseline)
         pv_count = db.execute("SELECT COUNT(*) FROM policy_versions").fetchone()[0]
@@ -1452,4 +2378,336 @@ rules:
                     )
                 ]
             )
+
+        # Seed initial browser agent consent settings if empty
+        browser_consent_count = db.execute("SELECT COUNT(*) FROM browser_consent_records").fetchone()[0]
+        if browser_consent_count == 0:
+            now = now_iso()
+            db.executemany(
+                "INSERT INTO browser_consent_records (permission_key, display_name, description, granted, requires_approval, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                [
+                    ("read_page", "Webpage Reading", "Extract and read article and document text from active tab", 1, 0, now),
+                    ("active_tab", "Active Tab Information", "Read active tab title, URL, and domain", 1, 0, now),
+                    ("screenshot", "Capture Screenshot", "Capture visual screenshot of the active browser viewport", 1, 1, now),
+                    ("navigate", "Browser Navigation", "Navigate tabs or open search queries in Chrome", 1, 1, now),
+                    ("manage_tabs", "Tab Management", "Create, focus, or close browser tabs", 1, 1, now),
+                    ("form_interaction", "Form Interaction", "Submit forms, click buttons, or input text", 0, 1, now),
+                ]
+            )
+
+        # Seed initial Gmail agent consent settings if empty
+        gmail_consent_count = db.execute("SELECT COUNT(*) FROM gmail_consent_records").fetchone()[0]
+        if gmail_consent_count == 0:
+            now = now_iso()
+            db.executemany(
+                "INSERT INTO gmail_consent_records (permission_key, display_name, description, granted, requires_approval, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                [
+                    ("read_inbox", "Read Inbox & Emails", "Read email metadata, sender, subject, and sanitized body text", 1, 0, now),
+                    ("search_emails", "Search & Filter Emails", "Query emails by sender, subject, date, and invoice markers", 1, 0, now),
+                    ("ai_summaries", "AI Email Summarization", "Analyze and summarize email threads and extract action items", 1, 0, now),
+                    ("phishing_analysis", "Phishing & Security Scanner", "Inspect sender authenticity, deceptive URLs, and dangerous attachments", 1, 0, now),
+                    ("draft_replies", "Create Email Drafts", "Draft suggested email responses without sending", 1, 0, now),
+                    ("send_emails", "Send Outbound Emails", "Transmit emails or forward messages (Requires Human Approval)", 1, 1, now),
+                    ("manage_labels", "Organize & Label", "Mark emails as read/unread, apply labels, and archive", 1, 0, now),
+                    ("delete_emails", "Delete / Trash Emails", "Move emails to trash or permanently remove (Requires Human Approval)", 1, 1, now),
+                ]
+            )
+
+        # Seed initial Orchestrator Agents registry if empty
+        orch_agents_count = db.execute("SELECT COUNT(*) FROM orchestrator_agents").fetchone()[0]
+        if orch_agents_count == 0:
+            now = now_iso()
+            db.executemany(
+                """INSERT INTO orchestrator_agents (
+                    id, name, role, capabilities_json, permissions_json, health_status, enabled, last_activity, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, 'HEALTHY', 1, ?, ?, ?)""",
+                [
+                    (
+                        "agent-windows-laptop",
+                        "Windows Laptop Agent",
+                        "Device Endpoint Telemetry & Health Monitor",
+                        json.dumps([
+                            "inspect_device_health",
+                            "list_device_processes",
+                            "list_device_connections",
+                            "list_listening_ports",
+                            "inspect_firewall_status"
+                        ]),
+                        json.dumps({
+                            "read": ["device:telemetry", "device:processes", "device:connections", "device:ports", "device:firewall"],
+                            "write": [],
+                            "execute": []
+                        }),
+                        now, now, now
+                    ),
+                    (
+                        "agent-chrome-browser",
+                        "Chrome Browser Agent",
+                        "Secure Browser Interaction & Content Extractor",
+                        json.dumps([
+                            "browser_get_active_tab",
+                            "browser_list_tabs",
+                            "browser_read_page_content",
+                            "browser_summarize_active_tab",
+                            "browser_navigate_url",
+                            "browser_capture_screenshot"
+                        ]),
+                        json.dumps({
+                            "read": ["browser:tabs", "browser:content"],
+                            "write": ["browser:navigate"],
+                            "execute": ["browser:screenshot"]
+                        }),
+                        now, now, now
+                    ),
+                    (
+                        "agent-gmail",
+                        "Gmail AI Agent",
+                        "Email Triage, Phishing Defense & Draft Assistant",
+                        json.dumps([
+                            "gmail_get_inbox",
+                            "gmail_search_emails",
+                            "gmail_read_email",
+                            "gmail_create_draft",
+                            "gmail_send_email",
+                            "gmail_disconnect"
+                        ]),
+                        json.dumps({
+                            "read": ["gmail:inbox", "gmail:messages"],
+                            "write": ["gmail:drafts"],
+                            "execute": ["gmail:send"]
+                        }),
+                        now, now, now
+                    ),
+                    (
+                        "agent-file-explorer",
+                        "File Explorer Agent",
+                        "Zero-Trust Document Reader, Deduplication & File Scanner",
+                        json.dumps([
+                            "file_explorer_search_files",
+                            "file_explorer_read_document",
+                            "file_explorer_summarize_document",
+                            "file_explorer_find_duplicates",
+                            "file_explorer_scan_file_security",
+                            "file_explorer_organize_folder",
+                            "file_explorer_manage_folder_permission"
+                        ]),
+                        json.dumps({
+                            "read": ["files:authorized_read"],
+                            "write": ["files:authorized_write"],
+                            "execute": ["files:delete", "files:move", "files:rename"]
+                        }),
+                        now, now, now
+                    ),
+                    (
+                        "agent-cybersecurity-analysis",
+                        "Cybersecurity Analysis Agent",
+                        "Incident Responder, Prompt Injection & DLP Analyst",
+                        json.dumps([
+                            "get_alerts_and_incidents",
+                            "review_prompt_injections",
+                            "review_dlp_events",
+                            "get_attack_graph_and_delegations",
+                            "explain_risk_trust_scores",
+                            "generate_incident_report_draft"
+                        ]),
+                        json.dumps({
+                            "read": ["security:incidents", "security:dlp", "security:injection", "security:graph"],
+                            "write": ["security:dossiers"],
+                            "execute": []
+                        }),
+                        now, now, now
+                    ),
+                    (
+                        "agent-network-intelligence",
+                        "Network Intelligence Agent",
+                        "Continuous Network Asset & Traffic Scanner",
+                        json.dumps([
+                            "get_network_monitoring_status",
+                            "get_network_discovered_devices",
+                            "get_network_security_alerts",
+                            "start_network_monitoring",
+                            "stop_network_monitoring",
+                            "inspect_cyber_globe_traffic"
+                        ]),
+                        json.dumps({
+                            "read": ["network:devices", "network:alerts", "network:status"],
+                            "write": ["network:scan_control"],
+                            "execute": []
+                        }),
+                        now, now, now
+                    ),
+                    (
+                        "agent-system-monitoring",
+                        "System Monitoring Agent",
+                        "Control Plane Health & Zero-Trust Gatekeeper",
+                        json.dumps([
+                            "get_security_dashboard_metrics",
+                            "list_agents",
+                            "inspect_permissions",
+                            "read_windows_diagnostics",
+                            "launch_approved_application",
+                            "close_approved_application"
+                        ]),
+                        json.dumps({
+                            "read": ["control_plane:metrics", "control_plane:agents", "system:diagnostics"],
+                            "write": [],
+                            "execute": ["system:launch_whitelisted_app"]
+                        }),
+                        now, now, now
+                    )
+                ]
+            )
+
+        # Seed Stage 18 initial threat intelligence indicators if empty
+        threat_count = db.execute("SELECT COUNT(*) FROM threat_intelligence_indicators").fetchone()[0]
+        if threat_count == 0:
+            now = now_iso()
+            db.executemany(
+                """INSERT INTO threat_intelligence_indicators (
+                    indicator, indicator_type, threat_score, threat_category, confidence,
+                    source, is_malicious, metadata_json, first_seen, last_reported, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                [
+                    (
+                        "198.51.100.66",
+                        "IPV4",
+                        95,
+                        "C2_SERVER",
+                        0.95,
+                        "CuratedThreatFeed",
+                        1,
+                        json.dumps({"asn": "AS64512", "country": "US", "tags": ["trojan_c2", "cobalt_strike"], "threat_actor": "APT-SIM"}),
+                        now, now, now
+                    ),
+                    (
+                        "198.51.100.77",
+                        "IPV4",
+                        90,
+                        "C2_SERVER",
+                        0.92,
+                        "AlienVault_OTX",
+                        1,
+                        json.dumps({"asn": "AS64512", "country": "US", "tags": ["beaconing", "stealth_callback"]}),
+                        now, now, now
+                    ),
+                    (
+                        "185.220.101.5",
+                        "IPV4",
+                        82,
+                        "TOR_EXIT",
+                        0.99,
+                        "TorProject",
+                        1,
+                        json.dumps({"asn": "AS208294", "country": "DE", "tags": ["tor_exit_relay", "anonymization"]}),
+                        now, now, now
+                    ),
+                    (
+                        "45.154.255.88",
+                        "IPV4",
+                        88,
+                        "SCANNER",
+                        0.88,
+                        "AbuseIPDB",
+                        1,
+                        json.dumps({"asn": "AS44592", "country": "NL", "tags": ["port_scan", "ssh_bruteforce"]}),
+                        now, now, now
+                    ),
+                    (
+                        "194.26.29.112",
+                        "IPV4",
+                        96,
+                        "BOTNET",
+                        0.94,
+                        "AbuseIPDB",
+                        1,
+                        json.dumps({"asn": "AS51852", "country": "RU", "tags": ["mirai_variant", "iot_scanner"]}),
+                        now, now, now
+                    ),
+                    (
+                        "malicious-c2-update.biz",
+                        "DOMAIN",
+                        95,
+                        "C2_SERVER",
+                        0.96,
+                        "CuratedThreatFeed",
+                        1,
+                        json.dumps({"tld": "biz", "registrar": "Malicious Registrar", "tags": ["c2_domain", "dga_sinkhole"]}),
+                        now, now, now
+                    ),
+                    (
+                        "phishing-portal-auth.xyz",
+                        "DOMAIN",
+                        92,
+                        "PHISHING",
+                        0.90,
+                        "AlienVault_OTX",
+                        1,
+                        json.dumps({"tld": "xyz", "tags": ["credential_harvester", "typosquatting"]}),
+                        now, now, now
+                    ),
+                    (
+                        "8.8.8.8",
+                        "IPV4",
+                        0,
+                        "BENIGN_RESOLVER",
+                        0.99,
+                        "VerifiedInfrastructure",
+                        0,
+                        json.dumps({"org": "Google LLC", "service": "Public DNS"}),
+                        now, now, now
+                    ),
+                    (
+                        "1.1.1.1",
+                        "IPV4",
+                        0,
+                        "BENIGN_RESOLVER",
+                        0.99,
+                        "VerifiedInfrastructure",
+                        0,
+                        json.dumps({"org": "Cloudflare Inc.", "service": "Public DNS"}),
+                        now, now, now
+                    ),
+                    (
+                        "54.240.196.1",
+                        "IPV4",
+                        5,
+                        "BENIGN_CLOUD",
+                        0.95,
+                        "VerifiedInfrastructure",
+                        0,
+                        json.dumps({"org": "Amazon AWS", "service": "Regional Cloud Egress"}),
+                        now, now, now
+                    )
+                ]
+            )
+
+        # Stage 19: Seed default Zero Trust Device Policies if empty
+        zt_count = db.execute("SELECT COUNT(*) FROM zero_trust_device_policies").fetchone()[0]
+        if zt_count == 0:
+            now = now_iso()
+            db.executemany(
+                """INSERT INTO zero_trust_device_policies (
+                    policy_name, resource_name, min_posture_score, allowed_groups_json,
+                    allowed_cidrs_json, require_mfa, require_operator_approval, enabled, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                [
+                    ("Production Cluster Access", "prod-k8s-cluster", 85, json.dumps(["Servers", "Engineering", "Operations"]), json.dumps(["10.0.0.0/8", "192.168.1.0/24"]), 1, 1, 1, now),
+                    ("Finance Database Gateway", "finance-database-core", 90, json.dumps(["Finance", "Executive"]), json.dumps(["192.168.10.0/24"]), 1, 1, 1, now),
+                    ("Internal Code Repository", "internal-git-repos", 75, json.dumps(["Engineering", "Default"]), json.dumps(["*"]), 0, 0, 1, now),
+                    ("Remote Diagnostic Command Access", "device-remote-diagnostics", 80, json.dumps(["*"]), json.dumps(["*"]), 0, 1, 1, now),
+                ]
+            )
+
+        # Stage 20: Compound indexes for enterprise query performance & optimization
+        db.executescript("""
+        CREATE INDEX IF NOT EXISTS idx_dev_health_ts ON device_health_telemetry(device_id, timestamp);
+        CREATE INDEX IF NOT EXISTS idx_dev_alerts_status ON device_security_alerts(device_id, status, severity);
+        CREATE INDEX IF NOT EXISTS idx_dev_procs_susp ON device_processes(device_id, is_suspicious, observed_at);
+        CREATE INDEX IF NOT EXISTS idx_dev_conns_susp ON device_connections(device_id, is_suspicious, observed_at);
+        CREATE INDEX IF NOT EXISTS idx_events_agent_time ON events(agent_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_audit_time ON audit_log(timestamp, actor);
+        CREATE INDEX IF NOT EXISTS idx_flows_device_proto ON network_traffic_flows(device_id, protocol, first_seen);
+        CREATE INDEX IF NOT EXISTS idx_fw_events_time ON firewall_network_events(action, timestamp);
+        """)
+
 
