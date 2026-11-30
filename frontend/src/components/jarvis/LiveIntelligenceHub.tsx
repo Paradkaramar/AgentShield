@@ -378,14 +378,14 @@ export const LiveIntelligenceHub: React.FC<Props> = ({ onAskAmoja }) => {
                 </div>
               </div>
 
-              {/* 4-Day Forecast Strip */}
+              {/* Multi-Day Forecast Strip */}
               {weatherData.daily_forecast && weatherData.daily_forecast.length > 0 && (
                 <div>
                   <div style={{ fontSize: "11px", fontWeight: 700, color: "#94a3b8", marginBottom: "8px", textTransform: "uppercase" }}>
-                    4-Day Forecast Model
+                    {weatherData.daily_forecast.length}-Day Forecast Model (Forecast vs Current Observation)
                   </div>
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", gap: "8px" }}>
-                    {weatherData.daily_forecast.slice(0, 4).map((f, fIdx) => (
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(110px, 1fr))", gap: "8px" }}>
+                    {weatherData.daily_forecast.slice(0, 7).map((f, fIdx) => (
                       <div key={fIdx} style={{ background: "rgba(0,0,0,0.25)", padding: "10px", borderRadius: "6px", border: "1px solid rgba(255,255,255,0.06)", textAlign: "center" }}>
                         <div style={{ fontSize: "11px", fontWeight: 700, color: "#cbd5e1" }}>
                           {f.date.slice(5)}
@@ -588,10 +588,12 @@ export const LiveIntelligenceHub: React.FC<Props> = ({ onAskAmoja }) => {
               <div style={{ display: "flex", gap: "4px" }}>
                 {[
                   { id: "all", label: "All" },
+                  { id: "global", label: "Global" },
+                  { id: "india", label: "India" },
                   { id: "ai", label: "AI Models" },
                   { id: "tech", label: "Tech Launches" },
                   { id: "cybersecurity", label: "Cyber Threats" },
-                  { id: "india_world", label: "India & World" }
+                  { id: "business", label: "Business" }
                 ].map(t => (
                   <button
                     key={t.id}

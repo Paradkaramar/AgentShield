@@ -45,9 +45,9 @@
     "detected": "en",
     "expected": "en",
     "passed": true,
-    "text_response": "Understood. Switching to English immediately. I am AMOJA AI, your autonomous cybersecurity defense assistant. All AgentShield Zero-Trust monitors, endpoint telemetry engines, and threat detection modules are operational. How can I assist you with your security operations?",
-    "speech_text": "Understood. Switching to English immediately. All security monitors are active. How can I assist you today?",
-    "audio_bytes": 247212
+    "text_response": "No verified live sources found for 'Please explain this in English.'.",
+    "speech_text": "No verified live sources found for 'Please explain this in English.'.",
+    "audio_bytes": 159432
   },
   {
     "test": "Part 2 - Turn #1",
@@ -85,7 +85,7 @@
     "detected": "hinglish",
     "expected": "hinglish",
     "passed": true,
-    "text_response": "🚨 **Critical Threats & Open Incidents:**\n\n- **[CRITICAL] INC-KILL-nce-01-1792507986492-e61f:** Emergency Kill Switch Activated for FinanceBot-01 (Agent: `agent-finance-01`)\n- **[CRITICAL] INC-KILL-1c41eb-1792507975568-5879:** Emergency Kill Switch Activated for Discovered-research_pipeline (Agent: `agent-discovered-a21c41eb`)\n- **[CRITICAL] INC-KILL-1c41eb-1792507975480-cdda:** Emergency Kill Switch Activated for Discovered-research_pipeline (Agent: `agent-discovered-a21c41eb`)\n- **[CRITICAL] INC-KILL-nce-01-1792507791055-41fa:** Emergency Kill Switch Activated for FinanceBot-01 (Agent: `agent-finance-01`)\n- **[CRITICAL] INC-KILL-1c41eb-1792507779341-31ed:** Emergency Kill Switch Activated for Discovered-research_pipeline (Agent: `agent-discovered-a21c41eb`)\n\nPolicy gateway par 10 recent blocked high-risk events mile hain.",
+    "text_response": "🚨 **Critical Threats & Open Incidents:**\n\n- **[CRITICAL] INC-KILL-nce-01-1795710939112-59bb:** Emergency Kill Switch Activated for FinanceBot-01 (Agent: `agent-finance-01`)\n- **[CRITICAL] INC-KILL-c3bc54-1795710721918-efea:** Emergency Kill Switch Activated for Discovered-local_scraper_script (Agent: `agent-discovered-bfc3bc54`)\n- **[CRITICAL] INC-KILL-c3bc54-1795710721727-e0ac:** Emergency Kill Switch Activated for Discovered-local_scraper_script (Agent: `agent-discovered-bfc3bc54`)\n- **[CRITICAL] INC-KILL-nce-01-1794231951081-f27d:** Emergency Kill Switch Activated for FinanceBot-01 (Agent: `agent-finance-01`)\n- **[CRITICAL] INC-KILL-c3bc54-1794231935268-e7ab:** Emergency Kill Switch Activated for Discovered-local_scraper_script (Agent: `agent-discovered-bfc3bc54`)\n\nPolicy gateway par 10 recent blocked high-risk events mile hain.",
     "speech_text": "Critical threats show kar rahi hoon. Total 10 open incidents aur 10 blocked attacks hain jinhe review karna zaroori hai.",
     "audio_bytes": 277242
   },
@@ -95,8 +95,8 @@
     "detected": "en",
     "expected": "en",
     "passed": true,
-    "text_response": "Understood. Switching to English immediately. I am AMOJA AI, your autonomous cybersecurity defense assistant. All AgentShield Zero-Trust monitors, endpoint telemetry engines, and threat detection modules are operational. How can I assist you with your security operations?",
-    "speech_text": "Understood. Switching to English immediately. All security monitors are active. How can I assist you today?",
-    "audio_bytes": 247212
+    "text_response": "No verified live sources found for 'Please explain this in English.'.",
+    "speech_text": "No verified live sources found for 'Please explain this in English.'.",
+    "audio_bytes": 159432
   }
 ]

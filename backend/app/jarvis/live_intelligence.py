@@ -423,6 +423,17 @@ def fetch_live_weather(
     if not force_refresh and cached and not cached.get("_is_stale"):
         cached["is_cached"] = True
         cached["cached"] = True
+        if cached.get("cve_id") and "advisories" not in cached:
+            cached["advisories"] = [{
+                "cve_id": cached["cve_id"],
+                "vendor_product": f"{cached.get('vendor', 'Vendor')} - {cached.get('product', 'Product')}",
+                "name": cached.get("vulnerability_name", cached["cve_id"]),
+                "date_added": cached.get("date_added_to_kev", "NVD"),
+                "short_description": cached.get("short_description", ""),
+                "required_action": cached.get("recommended_mitigation", ""),
+                "exploitation_status": cached.get("exploitation_status", ""),
+                "url": f"https://nvd.nist.gov/vuln/detail/{cached['cve_id']}"
+            }]
         return cached
 
     display_city = clean_city or "Specified Coordinates"
@@ -487,11 +498,12 @@ def fetch_live_weather(
             pop_max = daily.get("precipitation_probability_max", [])
             d_codes = daily.get("weather_code", [])
 
-            for i in range(min(4, len(dates))):
+            for i in range(min(7, len(dates))):
                 dc = d_codes[i] if i < len(d_codes) else 0
                 di = WMO_WEATHER_MAP.get(dc, {"en": "Clear", "mr": "निरभ्र", "hi": "साफ", "icon": "☀️"})
                 daily_forecast.append({
                     "date": dates[i],
+                    "data_type": "FORECAST",
                     "max_c": max_temps[i] if i < len(max_temps) else temp_c,
                     "min_c": min_temps[i] if i < len(min_temps) else temp_c,
                     "rain_probability": pop_max[i] if i < len(pop_max) else 0,
@@ -503,6 +515,7 @@ def fetch_live_weather(
 
             result = {
                 "status": "SUCCESS",
+                "observation_type": "CURRENT_OBSERVATION",
                 "city": display_city,
                 "country": country_name,
                 "latitude": resolved_lat,
@@ -532,6 +545,8 @@ def fetch_live_weather(
     except Exception as e:
         if cached:
             cached["is_stale_fallback"] = True
+            cached["cached"] = True
+            cached["is_cached"] = True
             return cached
         return {"error": f"Failed to fetch live weather: {str(e)}", "status": "NETWORK_ERROR"}
 
@@ -561,6 +576,17 @@ def fetch_cybersecurity_intelligence(
     if not force_refresh and cached and not cached.get("_is_stale"):
         cached["is_cached"] = True
         cached["cached"] = True
+        if cached.get("cve_id") and "advisories" not in cached:
+            cached["advisories"] = [{
+                "cve_id": cached["cve_id"],
+                "vendor_product": f"{cached.get('vendor', 'Vendor')} - {cached.get('product', 'Product')}",
+                "name": cached.get("vulnerability_name", cached["cve_id"]),
+                "date_added": cached.get("date_added_to_kev", "NVD"),
+                "short_description": cached.get("short_description", ""),
+                "required_action": cached.get("recommended_mitigation", ""),
+                "exploitation_status": cached.get("exploitation_status", ""),
+                "url": f"https://nvd.nist.gov/vuln/detail/{cached['cve_id']}"
+            }]
         return cached
 
     # Fetch CISA KEV catalog (cached centrally)
@@ -588,6 +614,18 @@ def fetch_cybersecurity_intelligence(
                     break
 
         if found_in_kev:
+            adv_entry = {
+                "cve_id": target_cve,
+                "vendor_product": f"{found_in_kev.get('vendorProject')} - {found_in_kev.get('product')}",
+                "name": found_in_kev.get("vulnerabilityName"),
+                "date_added": found_in_kev.get("dateAdded"),
+                "short_description": found_in_kev.get("shortDescription"),
+                "required_action": found_in_kev.get("requiredAction"),
+                "due_date": found_in_kev.get("dueDate"),
+                "known_ransomware_campaign_use": found_in_kev.get("knownRansomwareCampaignUse"),
+                "exploitation_status": "CONFIRMED ACTIVE EXPLOITATION IN THE WILD (CISA KEV)",
+                "url": f"https://nvd.nist.gov/vuln/detail/{target_cve}"
+            }
             result = {
                 "status": "VERIFIED_EXPLOITED",
                 "cve_id": target_cve,
@@ -601,6 +639,8 @@ def fetch_cybersecurity_intelligence(
                 "known_ransomware_campaign_use": found_in_kev.get("knownRansomwareCampaignUse"),
                 "notes": found_in_kev.get("notes"),
                 "exploitation_status": "CONFIRMED ACTIVE EXPLOITATION IN THE WILD (Listed in CISA KEV Catalog)",
+                "advisories": [adv_entry],
+                "total_source_records": len(kev_catalog) if kev_catalog else 1,
                 "official_sources": [
                     {
                         "publisher": "CISA Known Exploited Vulnerabilities Catalog",
@@ -618,6 +658,16 @@ def fetch_cybersecurity_intelligence(
             return result
 
         # Not found in KEV - perform NIST NVD / MITRE lookup
+        adv_entry = {
+            "cve_id": target_cve,
+            "vendor_product": "Vendor Advisory / NVD",
+            "name": f"Security Vulnerability {target_cve}",
+            "date_added": "Unlisted in KEV",
+            "short_description": f"Official tracking entry for {target_cve}. Verify vendor security bulletin for exact affected versions.",
+            "required_action": "Apply official vendor patches as listed in NVD/MITRE.",
+            "exploitation_status": "THEORETICAL / UNCONFIRMED IN WILD",
+            "url": f"https://nvd.nist.gov/vuln/detail/{target_cve}"
+        }
         result = {
             "status": "CVE_RECORD_LOCATED",
             "cve_id": target_cve,
@@ -626,6 +676,8 @@ def fetch_cybersecurity_intelligence(
             "vulnerability_name": f"Security Vulnerability {target_cve}",
             "exploitation_status": "THEORETICAL / NO EVIDENCE IN CISA KEV (Not currently listed in US CISA KEV)",
             "short_description": f"Official tracking entry for {target_cve}. Verify vendor security bulletin for exact affected versions.",
+            "advisories": [adv_entry],
+            "total_source_records": len(kev_catalog) if kev_catalog else 0,
             "official_sources": [
                 {
                     "publisher": "NIST National Vulnerability Database (NVD)",
@@ -642,8 +694,22 @@ def fetch_cybersecurity_intelligence(
         store_cached_intel(cache_k, "cyber", result, TTL_CYBER)
         return result
 
-    # 2. General Cybersecurity Advisories (Top recent CISA KEV items)
-    recent_items = (kev_catalog or [])[:6]
+    # 2. General Cybersecurity Advisories (Filterable CISA KEV items)
+    filtered_items = kev_catalog or []
+    if clean and clean.lower() not in {"all", "latest cisa kev advisories", "advisories"}:
+        q_low = clean.lower()
+        if "ransomware" in q_low:
+            filtered_items = [i for i in filtered_items if str(i.get("knownRansomwareCampaignUse", "")).lower() == "known"]
+        else:
+            filtered_items = [
+                i for i in filtered_items
+                if q_low in str(i.get("vendorProject", "")).lower()
+                or q_low in str(i.get("product", "")).lower()
+                or q_low in str(i.get("vulnerabilityName", "")).lower()
+                or q_low in str(i.get("shortDescription", "")).lower()
+            ]
+
+    recent_items = filtered_items[:max(1, min(limit, 50))]
     formatted_advisories = []
     for item in recent_items:
         formatted_advisories.append({
@@ -651,6 +717,11 @@ def fetch_cybersecurity_intelligence(
             "vendor_product": f"{item.get('vendorProject')} - {item.get('product')}",
             "name": item.get("vulnerabilityName"),
             "date_added": item.get("dateAdded"),
+            "short_description": item.get("shortDescription"),
+            "required_action": item.get("requiredAction"),
+            "due_date": item.get("dueDate"),
+            "known_ransomware_campaign_use": item.get("knownRansomwareCampaignUse"),
+            "exploitation_status": "CONFIRMED ACTIVE EXPLOITATION IN THE WILD (CISA KEV)",
             "action": item.get("requiredAction"),
             "url": f"https://nvd.nist.gov/vuln/detail/{item.get('cveID')}"
         })
@@ -659,6 +730,7 @@ def fetch_cybersecurity_intelligence(
         "status": "RECENT_ADVISORIES",
         "query": clean or "Latest CISA KEV Advisories",
         "total_catalog_size": len(kev_catalog) if kev_catalog else 0,
+        "total_source_records": len(kev_catalog) if kev_catalog else 0,
         "advisories": formatted_advisories,
         "source": "US CISA Known Exploited Vulnerabilities (KEV) Catalog",
         "source_url": "https://www.cisa.gov/known-exploited-vulnerabilities-catalog",
@@ -670,7 +742,53 @@ def fetch_cybersecurity_intelligence(
 
 # --- 6. Live Web Search & News/Technology Intelligence Engine ---
 
-def search_live_news_rss(topic: str, freshness: str = "week") -> List[Dict[str, Any]]:
+NEWS_CATEGORY_PRESETS = {
+    "all": "technology cybersecurity world news",
+    "global": "world breaking news international headlines",
+    "india": "India national news economy technology",
+    "india_world": "India world breaking news",
+    "tech": "software hardware technology launches developer tools",
+    "technology": "software hardware technology launches developer tools",
+    "ai": "artificial intelligence LLM Gemini Claude GPT DeepSeek open source models",
+    "cybersecurity": "cybersecurity threat advisory vulnerability ransomware CISA zero-day",
+    "business": "business startups technology funding financial markets"
+}
+
+
+def deduplicate_news_articles(articles: List[Dict[str, Any]], similarity_threshold: float = 0.72) -> List[Dict[str, Any]]:
+    """Removes duplicate and near-identical wire-syndicated news stories using URL and token Jaccard similarity."""
+    seen_urls = set()
+    seen_tokens_list: List[set] = []
+    deduped: List[Dict[str, Any]] = []
+
+    for art in articles:
+        url = (art.get("url") or "").strip().lower()
+        title = (art.get("title") or "").strip().lower()
+        if url and url in seen_urls:
+            continue
+
+        tokens = set(re.findall(r"[a-z0-9\u0900-\u097F]+", title))
+        is_dup = False
+        if tokens:
+            for existing_tokens in seen_tokens_list:
+                union_len = len(tokens | existing_tokens)
+                if union_len > 0:
+                    jaccard = len(tokens & existing_tokens) / union_len
+                    if jaccard >= similarity_threshold:
+                        is_dup = True
+                        break
+
+        if not is_dup:
+            if url:
+                seen_urls.add(url)
+            if tokens:
+                seen_tokens_list.append(tokens)
+            deduped.append(art)
+
+    return deduped
+
+
+def search_live_news_rss(topic: str, freshness: str = "week", max_items: int = 12) -> List[Dict[str, Any]]:
     """
     Fetches recent news articles from verified Google News RSS feed.
     Zero-auth, highly resilient, publisher-attributed with exact publication timestamps.
@@ -698,7 +816,7 @@ def search_live_news_rss(topic: str, freshness: str = "week") -> List[Dict[str, 
             if resp.status_code == 200:
                 root = ET.fromstring(resp.content)
                 items = root.findall("./channel/item")
-                for item in items[:6]:
+                for item in items[:max(1, min(max_items, 30))]:
                     title_elem = item.find("title")
                     link_elem = item.find("link")
                     pub_elem = item.find("pubDate")
@@ -734,6 +852,123 @@ def search_live_news_rss(topic: str, freshness: str = "week") -> List[Dict[str, 
         pass
 
     return articles
+
+
+def fetch_categorized_news(
+    category: str = "all",
+    freshness: str = "week",
+    max_results: int = 10,
+    force_refresh: bool = False
+) -> Dict[str, Any]:
+    """Fetches deduplicated categorized news feeds with publication timestamps and caching."""
+    clean_cat = (category or "all").strip().lower()
+    search_topic = NEWS_CATEGORY_PRESETS.get(clean_cat, category)
+    cache_k = f"news-{hashlib.sha256((clean_cat + freshness).encode()).hexdigest()[:12]}"
+
+    cached = get_cached_intel(cache_k)
+    if not force_refresh and cached and not cached.get("_is_stale"):
+        cached["cached"] = True
+        return cached
+
+    t_start = datetime.now(timezone.utc)
+    raw_articles = search_live_news_rss(topic=search_topic, freshness=freshness, max_items=max_results * 2)
+    articles = deduplicate_news_articles(raw_articles)[:max_results]
+    dur_ms = int((datetime.now(timezone.utc) - t_start).total_seconds() * 1000)
+
+    if not articles and cached:
+        cached["is_stale_fallback"] = True
+        cached["cached"] = True
+        return cached
+
+    res = {
+        "status": "SUCCESS",
+        "topic": clean_cat,
+        "query": search_topic,
+        "freshness": freshness,
+        "count": len(articles),
+        "duplicates_filtered": max(0, len(raw_articles) - len(articles)),
+        "articles": articles,
+        "sources": articles,
+        "retrieved_at": now_iso(),
+        "cached": False
+    }
+    if articles:
+        store_cached_intel(cache_k, "news", res, TTL_NEWS)
+    record_live_query_audit(search_topic, f"NEWS_{clean_cat.upper()}", articles, f"Fetched {len(articles)} news articles", dur_ms)
+    return res
+
+
+def fetch_ai_tech_intelligence(
+    topic: str = "ai models",
+    freshness: str = "week",
+    force_refresh: bool = False
+) -> Dict[str, Any]:
+    """Tracks latest AI models, open-source AI releases, developer tools, hardware, and security implications."""
+    clean_topic = (topic or "ai models").strip()
+    cache_k = f"aitech-{hashlib.sha256((clean_topic + freshness).encode()).hexdigest()[:12]}"
+    cached = get_cached_intel(cache_k)
+    if not force_refresh and cached and not cached.get("_is_stale"):
+        cached["cached"] = True
+        return cached
+
+    query_str = f"{clean_topic} model release OR open source AI OR developer tools OR GPU announcement"
+    raw_articles = search_live_news_rss(topic=query_str, freshness=freshness, max_items=12)
+    articles = deduplicate_news_articles(raw_articles)[:8]
+
+    if not articles and cached:
+        cached["is_stale_fallback"] = True
+        cached["cached"] = True
+        return cached
+
+    security_implications = (
+        "Evaluate newly released AI models and developer tools against Zero-Trust data leakage (DLP) "
+        "boundaries, verify software supply-chain checksums, and isolate untrusted model weights in sandboxed runtimes."
+    )
+
+    res = {
+        "status": "SUCCESS",
+        "topic": clean_topic,
+        "freshness": freshness,
+        "count": len(articles),
+        "releases": articles,
+        "sources": articles,
+        "security_implications": security_implications,
+        "retrieved_at": now_iso(),
+        "cached": False
+    }
+    if articles:
+        store_cached_intel(cache_k, "ai_tech", res, TTL_NEWS)
+    return res
+
+
+def refresh_intelligence_cache_job(cities: Optional[List[str]] = None) -> Dict[str, Any]:
+    """Scheduled / background intelligence collector refreshing CISA KEV, categorized news, and specified weather cities."""
+    summary: Dict[str, Any] = {
+        "timestamp": now_iso(),
+        "refreshed": []
+    }
+    try:
+        cyber = fetch_cybersecurity_intelligence(query_or_cve=None, force_refresh=True)
+        summary["refreshed"].append({"module": "cyber_cisa_kev", "status": cyber.get("status"), "count": len(cyber.get("advisories", []))})
+    except Exception as e:
+        summary["refreshed"].append({"module": "cyber_cisa_kev", "status": "ERROR", "error": str(e)})
+
+    for cat in ["global", "india", "ai", "cybersecurity"]:
+        try:
+            news_res = fetch_categorized_news(category=cat, freshness="today", max_results=6, force_refresh=True)
+            summary["refreshed"].append({"module": f"news_{cat}", "status": news_res.get("status"), "count": news_res.get("count", 0)})
+        except Exception as e:
+            summary["refreshed"].append({"module": f"news_{cat}", "status": "ERROR", "error": str(e)})
+
+    if cities:
+        for city in cities:
+            try:
+                w = fetch_live_weather(city=city, force_refresh=True)
+                summary["refreshed"].append({"module": f"weather_{city}", "status": w.get("status")})
+            except Exception as e:
+                summary["refreshed"].append({"module": f"weather_{city}", "status": "ERROR", "error": str(e)})
+
+    return summary
 
 
 def search_duckduckgo_lite(query: str, max_results: int = 4) -> List[Dict[str, Any]]:

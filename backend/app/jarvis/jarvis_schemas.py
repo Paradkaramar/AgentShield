@@ -134,6 +134,10 @@ class JarvisPreferences(BaseModel):
     ai_mode: str = "auto"  # "local" | "online" | "auto"
     selected_online_provider: str = "gemini"
     selected_local_model: str = "qwen2.5:3b"
+    tts_provider: str = "elevenlabs"  # "elevenlabs" | "local"
+    tts_voice_id: str = "RDWdsTU6N02BFftbIEAp"
+    tts_model: str = "eleven_multilingual_v2"
+    voice_volume: float = 0.85
 
 class JarvisAudioTranscribeRequest(BaseModel):
     audio_base64: str
@@ -155,6 +159,8 @@ class JarvisAudioSynthesizeRequest(BaseModel):
     voice_id: Optional[str] = None
     speed: float = 1.0
     pitch: float = 1.0
+    provider: Optional[str] = None
+    model_id: Optional[str] = None
 
 class JarvisAudioSynthesizeResponse(BaseModel):
     audio_base64: str
@@ -163,6 +169,9 @@ class JarvisAudioSynthesizeResponse(BaseModel):
     sample_rate: int
     voice_id: str
     is_local: bool
+    provider_used: str = "local_fallback"
+    fallback_used: bool = False
+    status_detail: str = "OK"
 
 class JarvisVoiceEngineInfo(BaseModel):
     local_mode_enabled: bool

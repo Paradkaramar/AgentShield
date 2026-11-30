@@ -56,3 +56,11 @@ Thumbs.db
 .idea/
 *.swp
 *.swo
+
+# Windows Release Build Staging & Large Binary Installers (>100MB GitHub limit)
+release_build/
+release_test_install/
+release_val_check/
+*.exe
+*.zip
+backend/backups/

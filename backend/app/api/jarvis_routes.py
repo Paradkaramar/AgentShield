@@ -42,9 +42,14 @@ from ..jarvis.live_intelligence import (
     fetch_live_weather,
     fetch_cybersecurity_intelligence,
     search_live_news_rss,
+    fetch_categorized_news,
+    fetch_ai_tech_intelligence,
+    refresh_intelligence_cache_job,
     search_duckduckgo_lite,
     perform_live_web_research,
-    check_windows_software_updates
+    check_windows_software_updates,
+    route_query,
+    synthesize_live_intelligence_response
 )
 from ..db.database import connect, now_iso
 from pydantic import BaseModel, Field
@@ -52,7 +57,11 @@ from pydantic import BaseModel, Field
 class LiveResearchRequest(BaseModel):
     query: str
     freshness: Optional[str] = "week"
+    language: Optional[str] = "auto"
     force_refresh: Optional[bool] = False
+
+class LiveCacheRefreshRequest(BaseModel):
+    cities: Optional[List[str]] = None
 
 class AppLaunchRequest(BaseModel):
     app_name: str
@@ -227,44 +236,184 @@ async def transcribe_audio_endpoint(
         is_local=res["is_local"]
     )
 
+@router.get("/voice/status")
+def get_voice_provider_status(current_user: Dict[str, Any] = Depends(get_current_user)):
+    """Returns live ElevenLabs / Local TTS provider status without exposing API keys."""
+    user_id = current_user.get("username", "admin")
+    prefs = get_user_preferences(user_id)
+    status_info = local_tts_engine.get_provider_status()
+    return {
+        **status_info,
+        "preferences": {
+            "tts_provider": getattr(prefs, "tts_provider", "elevenlabs"),
+            "tts_voice_id": getattr(prefs, "tts_voice_id", "RDWdsTU6N02BFftbIEAp"),
+            "tts_model": getattr(prefs, "tts_model", "eleven_multilingual_v2"),
+            "speech_rate": getattr(prefs, "speech_rate", 1.05),
+            "voice_volume": getattr(prefs, "voice_volume", 0.85),
+            "voice_enabled": getattr(prefs, "voice_enabled", True),
+            "auto_speak_responses": getattr(prefs, "auto_speak_responses", True),
+        },
+    }
+
 @router.post("/voice/synthesize")
 def synthesize_audio_endpoint(
     payload: JarvisAudioSynthesizeRequest,
     current_user: Dict[str, Any] = Depends(get_current_user)
 ):
-    """Synthesizes text locally into playable WAV audio stream for Marathi, Hindi, and English."""
-    wav_bytes = local_tts_engine.synthesize_wav(
+    """Synthesizes text into playable WAV audio stream using ElevenLabs or local fallback."""
+    user_id = current_user.get("username", "admin")
+    prefs = get_user_preferences(user_id)
+    res = local_tts_engine.synthesize_with_metadata(
         text=payload.text,
         language=payload.language,
-        voice_id=payload.voice_id,
+        voice_id=payload.voice_id or getattr(prefs, "tts_voice_id", "RDWdsTU6N02BFftbIEAp"),
         speech_rate=payload.speed,
-        speech_pitch=payload.pitch
+        speech_pitch=payload.pitch,
+        preferred_provider=payload.provider or getattr(prefs, "tts_provider", "elevenlabs"),
+        model_id=payload.model_id or getattr(prefs, "tts_model", "eleven_multilingual_v2"),
     )
-    return Response(content=wav_bytes, media_type="audio/wav")
+    return Response(
+        content=res["audio_bytes"],
+        media_type="audio/wav",
+        headers={
+            "X-TTS-Provider": str(res["provider_used"]),
+            "X-TTS-Fallback": str(res["fallback_used"]).lower(),
+        },
+    )
 
 @router.post("/voice/synthesize-json", response_model=JarvisAudioSynthesizeResponse)
 def synthesize_audio_json_endpoint(
     payload: JarvisAudioSynthesizeRequest,
     current_user: Dict[str, Any] = Depends(get_current_user)
 ):
-    """Synthesizes speech locally and returns base64 WAV payload."""
-    wav_bytes = local_tts_engine.synthesize_wav(
+    """Synthesizes speech and returns base64 WAV payload with provider & fallback metadata."""
+    user_id = current_user.get("username", "admin")
+    prefs = get_user_preferences(user_id)
+    res = local_tts_engine.synthesize_with_metadata(
         text=payload.text,
         language=payload.language,
-        voice_id=payload.voice_id,
+        voice_id=payload.voice_id or getattr(prefs, "tts_voice_id", "RDWdsTU6N02BFftbIEAp"),
         speech_rate=payload.speed,
-        speech_pitch=payload.pitch
+        speech_pitch=payload.pitch,
+        preferred_provider=payload.provider or getattr(prefs, "tts_provider", "elevenlabs"),
+        model_id=payload.model_id or getattr(prefs, "tts_model", "eleven_multilingual_v2"),
     )
-    b64 = base64.b64encode(wav_bytes).decode("ascii")
-    voice = local_tts_engine.get_default_voice_for_language(payload.language)
+    b64 = base64.b64encode(res["audio_bytes"]).decode("ascii")
     return JarvisAudioSynthesizeResponse(
         audio_base64=b64,
         format="wav",
         duration_seconds=round(len(payload.text) * 0.055 / max(0.5, payload.speed), 2),
         sample_rate=local_tts_engine.sample_rate,
-        voice_id=payload.voice_id or voice["id"],
-        is_local=True
+        voice_id=res["voice_id"],
+        is_local=res["is_local"],
+        provider_used=res["provider_used"],
+        fallback_used=res["fallback_used"],
+        status_detail=res["detail"],
     )
+
+
+class VoiceConversationStartRequest(BaseModel):
+    language: str = "auto"
+    mic_permission_granted: bool = False
+    voice_id: Optional[str] = None
+    provider: Optional[str] = None
+
+
+class VoiceConversationTurnRequest(BaseModel):
+    session_id: str
+    text: Optional[str] = None
+    audio_base64: Optional[str] = None
+    language: Optional[str] = None
+    speed: Optional[float] = None
+    voice_id: Optional[str] = None
+    provider: Optional[str] = None
+
+
+class VoiceConversationControlRequest(BaseModel):
+    session_id: str
+
+
+@router.post("/voice/conversation/start")
+def start_voice_conversation(
+    payload: VoiceConversationStartRequest,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    from ..jarvis.voice_session_manager import voice_conversation_manager
+    user_id = current_user.get("username", "admin")
+    try:
+        return voice_conversation_manager.start_session(
+            user_id=user_id,
+            language=payload.language,
+            mic_permission_granted=payload.mic_permission_granted,
+            voice_id=payload.voice_id,
+            provider=payload.provider,
+        )
+    except PermissionError as pe:
+        raise HTTPException(status_code=403, detail=str(pe))
+
+
+@router.post("/voice/conversation/turn")
+async def voice_conversation_turn(
+    payload: VoiceConversationTurnRequest,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    from ..jarvis.voice_session_manager import voice_conversation_manager
+    user_id = current_user.get("username", "admin")
+    try:
+        return await voice_conversation_manager.process_turn(
+            session_id=payload.session_id,
+            user_id=user_id,
+            current_user=current_user,
+            text=payload.text,
+            audio_base64=payload.audio_base64,
+            language=payload.language,
+            speed=payload.speed,
+            voice_id=payload.voice_id,
+            provider=payload.provider,
+        )
+    except KeyError as ke:
+        raise HTTPException(status_code=404, detail=str(ke))
+    except RuntimeError as re_err:
+        raise HTTPException(status_code=409, detail=str(re_err))
+
+
+@router.post("/voice/conversation/interrupt")
+def interrupt_voice_conversation(
+    payload: VoiceConversationControlRequest,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    from ..jarvis.voice_session_manager import voice_conversation_manager
+    user_id = current_user.get("username", "admin")
+    try:
+        return voice_conversation_manager.interrupt_session(payload.session_id, user_id)
+    except KeyError as ke:
+        raise HTTPException(status_code=404, detail=str(ke))
+
+
+@router.post("/voice/conversation/end")
+def end_voice_conversation(
+    payload: VoiceConversationControlRequest,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    from ..jarvis.voice_session_manager import voice_conversation_manager
+    user_id = current_user.get("username", "admin")
+    try:
+        return voice_conversation_manager.end_session(payload.session_id, user_id)
+    except KeyError as ke:
+        raise HTTPException(status_code=404, detail=str(ke))
+
+
+@router.get("/voice/conversation/{session_id}")
+def get_voice_conversation_status(
+    session_id: str,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    from ..jarvis.voice_session_manager import voice_conversation_manager
+    user_id = current_user.get("username", "admin")
+    sess = voice_conversation_manager.get_session(session_id, user_id)
+    if not sess:
+        raise HTTPException(status_code=404, detail="Voice conversation session not found.")
+    return sess
 
 @router.post("/cyber/stego/inspect")
 def inspect_stego_endpoint(
@@ -599,50 +748,77 @@ def get_live_weather_endpoint(
 @router.get("/live/cyber-advisories")
 def get_cyber_advisories_endpoint(
     query_or_cve: Optional[str] = Query(default=None),
+    cve_id: Optional[str] = Query(default=None),
     limit: int = Query(default=20, ge=1, le=50),
     force_refresh: bool = Query(default=False),
     current_user: Dict[str, Any] = Depends(get_current_user)
 ):
     """Fetches verified CISA KEV catalog advisories or NIST CVE records."""
     return fetch_cybersecurity_intelligence(
-        query_or_cve=query_or_cve,
+        query_or_cve=query_or_cve or cve_id,
         limit=limit,
         force_refresh=force_refresh
     )
 
 @router.get("/live/news")
 def get_live_news_endpoint(
-    query: str = Query(default="latest technology cybersecurity news"),
+    query: Optional[str] = Query(default=None),
+    topic: Optional[str] = Query(default=None),
     freshness: str = Query(default="today"),
     max_results: int = Query(default=15, ge=1, le=30),
+    limit: Optional[int] = Query(default=None, ge=1, le=30),
     force_refresh: bool = Query(default=False),
     current_user: Dict[str, Any] = Depends(get_current_user)
 ):
-    """Fetches real-time news articles via authenticated RSS feeds with publisher attribution."""
-    articles = search_live_news_rss(
-        topic=query,
-        freshness=freshness
+    """Fetches real-time categorized news articles via authenticated RSS feeds with deduplication and attribution."""
+    effective_topic = topic or query or "all"
+    effective_limit = limit or max_results
+    return fetch_categorized_news(
+        category=effective_topic,
+        freshness=freshness,
+        max_results=effective_limit,
+        force_refresh=force_refresh
     )
-    return {
-        "status": "SUCCESS",
-        "query": query,
-        "freshness": freshness,
-        "count": len(articles),
-        "sources": articles,
-        "retrieved_at": now_iso()
-    }
+
+@router.get("/live/ai-tech")
+def get_ai_tech_intel_endpoint(
+    topic: str = Query(default="ai models"),
+    freshness: str = Query(default="week"),
+    force_refresh: bool = Query(default=False),
+    current_user: Dict[str, Any] = Depends(get_current_user)
+):
+    """Tracks latest AI models, open-source releases, developer tools, hardware announcements, and security implications."""
+    return fetch_ai_tech_intelligence(
+        topic=topic,
+        freshness=freshness,
+        force_refresh=force_refresh
+    )
 
 @router.post("/live/research")
 def perform_live_research_endpoint(
     req: LiveResearchRequest,
     current_user: Dict[str, Any] = Depends(get_current_user)
 ):
-    """Conducts independent multi-source live web research and source comparison."""
-    return perform_live_web_research(
+    """Conducts independent multi-source live web research, synthesis, and source comparison."""
+    res = perform_live_web_research(
         query=req.query,
         freshness=req.freshness or "week",
         max_sources=12
     )
+    lang = (req.language or "en").lower()
+    if lang == "auto":
+        lang = "en"
+    rr = route_query(req.query)
+    synth = synthesize_live_intelligence_response(
+        query=req.query,
+        route_result=rr,
+        intel_data=res,
+        lang=lang
+    )
+    res["synthesis"] = synth.get("content", "")
+    res["spoken_summary"] = synth.get("speech_text", "")
+    res["citations"] = synth.get("citations", res.get("sources", []))
+    return res
 
 @router.get("/live/windows-updates")
 def get_windows_updates_endpoint(
@@ -651,6 +827,17 @@ def get_windows_updates_endpoint(
 ):
     """Checks official Microsoft Release Health and verifies installed OS status."""
     return check_windows_software_updates(software_name=software_name)
+
+@router.post("/live/refresh-cache")
+def refresh_live_intel_cache_endpoint(
+    req: Optional[LiveCacheRefreshRequest] = None,
+    current_user: Dict[str, Any] = Depends(get_current_user)
+):
+    """Scheduled/on-demand cache pre-warmer for CISA KEV catalog, categorized news, and specified weather cities."""
+    if current_user.get("role") not in {"admin", "operator", "security_analyst"}:
+        raise HTTPException(status_code=403, detail="Insufficient privileges to trigger intelligence cache refresh.")
+    cities = req.cities if req else None
+    return refresh_intelligence_cache_job(cities=cities)
 
 @router.get("/live/history")
 def get_live_intel_history(
@@ -665,18 +852,20 @@ def get_live_intel_history(
                ORDER BY id DESC LIMIT ?""",
             (limit,)
         ).fetchall()
+        items = [
+            {
+                "id": r[0],
+                "query_text": r[1],
+                "category": r[2],
+                "latency_ms": r[3],
+                "retrieved_at": r[4]
+            }
+            for r in rows
+        ]
         return {
-            "count": len(rows),
-            "history": [
-                {
-                    "id": r[0],
-                    "query_text": r[1],
-                    "category": r[2],
-                    "latency_ms": r[3],
-                    "retrieved_at": r[4]
-                }
-                for r in rows
-            ]
+            "count": len(items),
+            "history": items,
+            "queries": items
         }
 
 

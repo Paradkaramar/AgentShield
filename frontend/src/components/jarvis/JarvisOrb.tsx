@@ -38,6 +38,7 @@ export const JarvisOrb: React.FC<Props> = ({
     LISTENING: { core: "#00ff88", glow: "rgba(0, 255, 136, 0.75)", ring: "#76b900", energy: "#86efac" },
     PROCESSING: { core: "#76b900", glow: "rgba(118, 185, 0, 0.75)", ring: "#00ff88", energy: "#86cf00" },
     SPEAKING: { core: "#76b900", glow: "rgba(118, 185, 0, 0.8)", ring: "#00ff88", energy: "#bef264" },
+    INTERRUPTED: { core: "#f59e0b", glow: "rgba(245, 158, 11, 0.75)", ring: "#fbbf24", energy: "#fde68a" },
     ERROR: { core: "#ef4444", glow: "rgba(239, 68, 68, 0.75)", ring: "#dc2626", energy: "#fca5a5" },
   };
 

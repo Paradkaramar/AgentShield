@@ -2,7 +2,7 @@ import React, { useState, useEffect } from "react";
 import {
   Laptop, Shield, ShieldCheck, ShieldAlert, AlertTriangle, Play, Pause,
   RefreshCw, Power, CheckCircle2, XCircle, FileText, Search, Activity,
-  Lock, KeyRound, Wifi, Cpu, Terminal, Flame, Info, Check, X, HardDrive
+  Lock, KeyRound, Wifi, Cpu, Terminal, Flame, Info, Check, X, HardDrive, Globe
 } from "lucide-react";
 import {
   EnrolledDevice,
@@ -32,7 +32,13 @@ import {
   requestFileScan,
   executeFirewallAction,
   createEnrollmentToken,
-  enrollDevice
+  enrollDevice,
+  getBrowserStatus,
+  getBrowserActiveTab,
+  toggleBrowserPause,
+  requestBrowserAction,
+  updateBrowserConsent,
+  decideBrowserAction
 } from "../api";
 
 export const EndpointSecurityPage: React.FC = () => {
@@ -46,10 +52,15 @@ export const EndpointSecurityPage: React.FC = () => {
   const [firewall, setFirewall] = useState<DeviceFirewallStatus | null>(null);
   const [alerts, setAlerts] = useState<DeviceSecurityAlert[]>([]);
 
-  const [activeTab, setActiveTab] = useState<"overview" | "processes" | "network" | "firewall" | "alerts" | "scanner">("overview");
+  const [activeTab, setActiveTab] = useState<"overview" | "processes" | "network" | "firewall" | "alerts" | "scanner" | "browser">("overview");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+
+  // Chrome Browser Agent state
+  const [browserData, setBrowserData] = useState<any>(null);
+  const [browserTab, setBrowserTab] = useState<any>(null);
+  const [browserNotice, setBrowserNotice] = useState<string>("");
 
   // Modals
   const [showConsentModal, setShowConsentModal] = useState(false);
@@ -129,6 +140,27 @@ export const EndpointSecurityPage: React.FC = () => {
       loadDeviceData(selectedDeviceId);
     }
   }, [selectedDeviceId, suspiciousOnlyProcs, suspiciousOnlyConns]);
+
+  async function loadBrowserData() {
+    try {
+      const [status, active] = await Promise.all([
+        getBrowserStatus().catch(() => null),
+        getBrowserActiveTab().catch(() => null)
+      ]);
+      setBrowserData(status);
+      setBrowserTab(active?.active_tab || null);
+    } catch (e) {
+      // Ignore
+    }
+  }
+
+  useEffect(() => {
+    if (activeTab === "browser") {
+      loadBrowserData();
+      const interval = window.setInterval(loadBrowserData, 5000);
+      return () => window.clearInterval(interval);
+    }
+  }, [activeTab]);
 
   // Action Handlers
   async function handlePause() {
@@ -320,10 +352,380 @@ export const EndpointSecurityPage: React.FC = () => {
           <button onClick={() => setNotice("")} style={{ background: "none", border: "none", color: "#fff", cursor: "pointer" }}>×</button>
         </div>
       )}
+
+      {/* TAB 7: Chrome Browser Agent Integration */}
+      {activeTab === "browser" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: "1.5rem" }}>
+          {/* Header Banner */}
+          <div style={{
+            background: "#0f172a",
+            padding: "1.25rem 1.5rem",
+            borderRadius: "8px",
+            border: "1px solid #1e293b",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center"
+          }}>
+            <div>
+              <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", marginBottom: "0.25rem" }}>
+                <Globe size={22} color="#38bdf8" />
+                <h3 style={{ margin: 0, fontSize: "1.1rem", fontWeight: 700, color: "#f8fafc" }}>
+                  Google Chrome Browser Agent — Manifest V3
+                </h3>
+                <span style={{
+                  padding: "0.2rem 0.6rem",
+                  borderRadius: "9999px",
+                  fontSize: "0.75rem",
+                  fontWeight: 700,
+                  background: browserData?.is_connected ? "rgba(16, 185, 129, 0.15)" : "rgba(239, 68, 68, 0.15)",
+                  color: browserData?.is_connected ? "#10b981" : "#ef4444",
+                  border: `1px solid ${browserData?.is_connected ? "rgba(16, 185, 129, 0.3)" : "rgba(239, 68, 68, 0.3)"}`
+                }}>
+                  {browserData?.is_connected ? "CONNECTED (ONLINE)" : "DISCONNECTED"}
+                </span>
+              </div>
+              <p style={{ margin: 0, fontSize: "0.85rem", color: "#94a3b8" }}>
+                Zero-Trust browser companion for AMOJA AI. Connects locally to <code>127.0.0.1:8000</code>.
+              </p>
+            </div>
+
+            <div style={{ display: "flex", gap: "0.75rem" }}>
+              <button
+                onClick={() => {
+                  const isPaused = browserData?.session?.is_paused;
+                  toggleBrowserPause(!isPaused).then(() => {
+                    setBrowserNotice(isPaused ? "Browser agent protection resumed" : "Browser agent protection paused");
+                    loadBrowserData();
+                  });
+                }}
+                className="btn btn-secondary"
+                style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}
+              >
+                {browserData?.session?.is_paused ? <Play size={16} /> : <Pause size={16} />}
+                {browserData?.session?.is_paused ? "Resume Protection" : "Pause Agent"}
+              </button>
+              <button
+                onClick={loadBrowserData}
+                className="btn btn-secondary"
+                style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}
+              >
+                <RefreshCw size={16} /> Refresh
+              </button>
+            </div>
+          </div>
+
+          {browserNotice && (
+            <div style={{ padding: "0.75rem 1rem", background: "rgba(6, 182, 212, 0.15)", border: "1px solid #06b6d4", borderRadius: "6px", color: "#38bdf8", fontSize: "0.85rem" }}>
+              {browserNotice}
+            </div>
+          )}
+
+          {/* Active Tab Card */}
+          <div style={{ background: "#0f172a", padding: "1.25rem", borderRadius: "8px", border: "1px solid #1e293b" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.75rem" }}>
+              <span style={{ fontSize: "0.8rem", fontWeight: 700, color: "#64748b", letterSpacing: "0.5px" }}>
+                CURRENT ACTIVE BROWSER TAB
+              </span>
+              {browserTab?.domain && (
+                <span style={{ fontSize: "0.75rem", background: "rgba(6, 182, 212, 0.15)", color: "#38bdf8", padding: "0.15rem 0.5rem", borderRadius: "4px", fontFamily: "monospace" }}>
+                  {browserTab.domain}
+                </span>
+              )}
+            </div>
+
+            {browserTab ? (
+              <div>
+                <h4 style={{ margin: "0 0 0.4rem 0", fontSize: "1rem", color: "#f8fafc" }}>
+                  {browserTab.title}
+                </h4>
+                <div style={{ fontFamily: "monospace", fontSize: "0.8rem", color: "#94a3b8", wordBreak: "break-all", marginBottom: "1rem" }}>
+                  {browserTab.url}
+                </div>
+                <div style={{ display: "flex", gap: "0.5rem" }}>
+                  <button
+                    onClick={() => {
+                      requestBrowserAction("read_page").then(() => {
+                        setBrowserNotice("Webpage reading action dispatched to Chrome Extension.");
+                      }).catch((err) => setBrowserNotice(`Error: ${err.message}`));
+                    }}
+                    className="btn btn-primary"
+                    style={{ fontSize: "0.8rem", padding: "0.4rem 0.8rem" }}
+                  >
+                    Read Page with AMOJA
+                  </button>
+                  <button
+                    onClick={() => {
+                      requestBrowserAction("screenshot").then((res) => {
+                        setBrowserNotice(`Screenshot requested (Approval #${res.approval_id} required).`);
+                      }).catch((err) => setBrowserNotice(`Error: ${err.message}`));
+                    }}
+                    className="btn btn-secondary"
+                    style={{ fontSize: "0.8rem", padding: "0.4rem 0.8rem" }}
+                  >
+                    Capture Screenshot (Requires Approval)
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div style={{ color: "#64748b", fontSize: "0.85rem", fontStyle: "italic" }}>
+                No active tab reported yet. Open Google Chrome with the AgentShield extension loaded.
+              </div>
+            )}
+          </div>
+
+          {/* Zero-Trust Permission Controls */}
+          <div style={{ background: "#0f172a", padding: "1.25rem", borderRadius: "8px", border: "1px solid #1e293b" }}>
+            <h4 style={{ margin: "0 0 1rem 0", fontSize: "0.95rem", fontWeight: 600, color: "#f8fafc" }}>
+              Zero-Trust Browser Permission Policies
+            </h4>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "0.75rem" }}>
+              {(browserData?.consents || []).map((c: any) => (
+                <div
+                  key={c.permission_key}
+                  style={{
+                    background: "#1e293b",
+                    padding: "0.75rem 1rem",
+                    borderRadius: "6px",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center"
+                  }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: "0.85rem", color: "#f8fafc" }}>{c.display_name}</div>
+                    <div style={{ fontSize: "0.75rem", color: "#94a3b8" }}>{c.description}</div>
+                  </div>
+                  <button
+                    onClick={() => {
+                      updateBrowserConsent(c.permission_key, !c.granted).then(() => {
+                        loadBrowserData();
+                      });
+                    }}
+                    style={{
+                      padding: "0.25rem 0.6rem",
+                      borderRadius: "4px",
+                      border: "none",
+                      fontSize: "0.75rem",
+                      fontWeight: 700,
+                      cursor: "pointer",
+                      background: c.granted ? "rgba(16, 185, 129, 0.2)" : "rgba(239, 68, 68, 0.2)",
+                      color: c.granted ? "#10b981" : "#ef4444"
+                    }}
+                  >
+                    {c.granted ? "ENABLED" : "REVOKED"}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Setup Instructions Card */}
+          <div style={{ background: "#0f172a", padding: "1.25rem", borderRadius: "8px", border: "1px solid #1e293b" }}>
+            <h4 style={{ margin: "0 0 0.5rem 0", fontSize: "0.95rem", fontWeight: 600, color: "#f8fafc" }}>
+              How to Load Extension in Google Chrome
+            </h4>
+            <ol style={{ margin: 0, paddingLeft: "1.25rem", color: "#94a3b8", fontSize: "0.85rem", lineHeight: 1.6 }}>
+              <li>Open Google Chrome and navigate to <code>chrome://extensions/</code></li>
+              <li>Toggle <strong>Developer mode</strong> ON in the upper-right corner.</li>
+              <li>Click <strong>Load unpacked</strong> and select the directory:
+                <code style={{ display: "block", background: "#1e293b", padding: "0.4rem 0.6rem", borderRadius: "4px", margin: "0.4rem 0", color: "#38bdf8" }}>
+                  E:\AgentShield_Starter_Project\browser-extension
+                </code>
+              </li>
+              <li>The AgentShield Chrome icon will appear in your browser toolbar with status <strong>ON</strong>.</li>
+            </ol>
+          </div>
+        </div>
+      )}
       {error && (
         <div className="alert error" style={{ marginBottom: "1rem", display: "flex", justifyContent: "space-between" }}>
           <span><strong>Alert:</strong> {error}</span>
           <button onClick={() => setError("")} style={{ background: "none", border: "none", color: "#fff", cursor: "pointer" }}>×</button>
+        </div>
+      )}
+
+      {/* TAB 7: Chrome Browser Agent Integration */}
+      {activeTab === "browser" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: "1.5rem" }}>
+          {/* Header Banner */}
+          <div style={{
+            background: "#0f172a",
+            padding: "1.25rem 1.5rem",
+            borderRadius: "8px",
+            border: "1px solid #1e293b",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center"
+          }}>
+            <div>
+              <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", marginBottom: "0.25rem" }}>
+                <Globe size={22} color="#38bdf8" />
+                <h3 style={{ margin: 0, fontSize: "1.1rem", fontWeight: 700, color: "#f8fafc" }}>
+                  Google Chrome Browser Agent — Manifest V3
+                </h3>
+                <span style={{
+                  padding: "0.2rem 0.6rem",
+                  borderRadius: "9999px",
+                  fontSize: "0.75rem",
+                  fontWeight: 700,
+                  background: browserData?.is_connected ? "rgba(16, 185, 129, 0.15)" : "rgba(239, 68, 68, 0.15)",
+                  color: browserData?.is_connected ? "#10b981" : "#ef4444",
+                  border: `1px solid ${browserData?.is_connected ? "rgba(16, 185, 129, 0.3)" : "rgba(239, 68, 68, 0.3)"}`
+                }}>
+                  {browserData?.is_connected ? "CONNECTED (ONLINE)" : "DISCONNECTED"}
+                </span>
+              </div>
+              <p style={{ margin: 0, fontSize: "0.85rem", color: "#94a3b8" }}>
+                Zero-Trust browser companion for AMOJA AI. Connects locally to <code>127.0.0.1:8000</code>.
+              </p>
+            </div>
+
+            <div style={{ display: "flex", gap: "0.75rem" }}>
+              <button
+                onClick={() => {
+                  const isPaused = browserData?.session?.is_paused;
+                  toggleBrowserPause(!isPaused).then(() => {
+                    setBrowserNotice(isPaused ? "Browser agent protection resumed" : "Browser agent protection paused");
+                    loadBrowserData();
+                  });
+                }}
+                className="btn btn-secondary"
+                style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}
+              >
+                {browserData?.session?.is_paused ? <Play size={16} /> : <Pause size={16} />}
+                {browserData?.session?.is_paused ? "Resume Protection" : "Pause Agent"}
+              </button>
+              <button
+                onClick={loadBrowserData}
+                className="btn btn-secondary"
+                style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}
+              >
+                <RefreshCw size={16} /> Refresh
+              </button>
+            </div>
+          </div>
+
+          {browserNotice && (
+            <div style={{ padding: "0.75rem 1rem", background: "rgba(6, 182, 212, 0.15)", border: "1px solid #06b6d4", borderRadius: "6px", color: "#38bdf8", fontSize: "0.85rem" }}>
+              {browserNotice}
+            </div>
+          )}
+
+          {/* Active Tab Card */}
+          <div style={{ background: "#0f172a", padding: "1.25rem", borderRadius: "8px", border: "1px solid #1e293b" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.75rem" }}>
+              <span style={{ fontSize: "0.8rem", fontWeight: 700, color: "#64748b", letterSpacing: "0.5px" }}>
+                CURRENT ACTIVE BROWSER TAB
+              </span>
+              {browserTab?.domain && (
+                <span style={{ fontSize: "0.75rem", background: "rgba(6, 182, 212, 0.15)", color: "#38bdf8", padding: "0.15rem 0.5rem", borderRadius: "4px", fontFamily: "monospace" }}>
+                  {browserTab.domain}
+                </span>
+              )}
+            </div>
+
+            {browserTab ? (
+              <div>
+                <h4 style={{ margin: "0 0 0.4rem 0", fontSize: "1rem", color: "#f8fafc" }}>
+                  {browserTab.title}
+                </h4>
+                <div style={{ fontFamily: "monospace", fontSize: "0.8rem", color: "#94a3b8", wordBreak: "break-all", marginBottom: "1rem" }}>
+                  {browserTab.url}
+                </div>
+                <div style={{ display: "flex", gap: "0.5rem" }}>
+                  <button
+                    onClick={() => {
+                      requestBrowserAction("read_page").then(() => {
+                        setBrowserNotice("Webpage reading action dispatched to Chrome Extension.");
+                      }).catch((err) => setBrowserNotice(`Error: ${err.message}`));
+                    }}
+                    className="btn btn-primary"
+                    style={{ fontSize: "0.8rem", padding: "0.4rem 0.8rem" }}
+                  >
+                    Read Page with AMOJA
+                  </button>
+                  <button
+                    onClick={() => {
+                      requestBrowserAction("screenshot").then((res) => {
+                        setBrowserNotice(`Screenshot requested (Approval #${res.approval_id} required).`);
+                      }).catch((err) => setBrowserNotice(`Error: ${err.message}`));
+                    }}
+                    className="btn btn-secondary"
+                    style={{ fontSize: "0.8rem", padding: "0.4rem 0.8rem" }}
+                  >
+                    Capture Screenshot (Requires Approval)
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div style={{ color: "#64748b", fontSize: "0.85rem", fontStyle: "italic" }}>
+                No active tab reported yet. Open Google Chrome with the AgentShield extension loaded.
+              </div>
+            )}
+          </div>
+
+          {/* Zero-Trust Permission Controls */}
+          <div style={{ background: "#0f172a", padding: "1.25rem", borderRadius: "8px", border: "1px solid #1e293b" }}>
+            <h4 style={{ margin: "0 0 1rem 0", fontSize: "0.95rem", fontWeight: 600, color: "#f8fafc" }}>
+              Zero-Trust Browser Permission Policies
+            </h4>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "0.75rem" }}>
+              {(browserData?.consents || []).map((c: any) => (
+                <div
+                  key={c.permission_key}
+                  style={{
+                    background: "#1e293b",
+                    padding: "0.75rem 1rem",
+                    borderRadius: "6px",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center"
+                  }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: "0.85rem", color: "#f8fafc" }}>{c.display_name}</div>
+                    <div style={{ fontSize: "0.75rem", color: "#94a3b8" }}>{c.description}</div>
+                  </div>
+                  <button
+                    onClick={() => {
+                      updateBrowserConsent(c.permission_key, !c.granted).then(() => {
+                        loadBrowserData();
+                      });
+                    }}
+                    style={{
+                      padding: "0.25rem 0.6rem",
+                      borderRadius: "4px",
+                      border: "none",
+                      fontSize: "0.75rem",
+                      fontWeight: 700,
+                      cursor: "pointer",
+                      background: c.granted ? "rgba(16, 185, 129, 0.2)" : "rgba(239, 68, 68, 0.2)",
+                      color: c.granted ? "#10b981" : "#ef4444"
+                    }}
+                  >
+                    {c.granted ? "ENABLED" : "REVOKED"}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Setup Instructions Card */}
+          <div style={{ background: "#0f172a", padding: "1.25rem", borderRadius: "8px", border: "1px solid #1e293b" }}>
+            <h4 style={{ margin: "0 0 0.5rem 0", fontSize: "0.95rem", fontWeight: 600, color: "#f8fafc" }}>
+              How to Load Extension in Google Chrome
+            </h4>
+            <ol style={{ margin: 0, paddingLeft: "1.25rem", color: "#94a3b8", fontSize: "0.85rem", lineHeight: 1.6 }}>
+              <li>Open Google Chrome and navigate to <code>chrome://extensions/</code></li>
+              <li>Toggle <strong>Developer mode</strong> ON in the upper-right corner.</li>
+              <li>Click <strong>Load unpacked</strong> and select the directory:
+                <code style={{ display: "block", background: "#1e293b", padding: "0.4rem 0.6rem", borderRadius: "4px", margin: "0.4rem 0", color: "#38bdf8" }}>
+                  E:\AgentShield_Starter_Project\browser-extension
+                </code>
+              </li>
+              <li>The AgentShield Chrome icon will appear in your browser toolbar with status <strong>ON</strong>.</li>
+            </ol>
+          </div>
         </div>
       )}
 
@@ -483,6 +885,7 @@ export const EndpointSecurityPage: React.FC = () => {
           { id: "firewall", label: "Host Firewall", icon: Flame },
           { id: "alerts", label: `Security Alerts (${alerts.length})`, icon: AlertTriangle },
           { id: "scanner", label: "File Scanner", icon: Search },
+          { id: "browser", label: "Chrome Browser Agent", icon: Globe },
         ].map(t => {
           const Icon = t.icon;
           const isActive = activeTab === t.id;
@@ -597,6 +1000,191 @@ export const EndpointSecurityPage: React.FC = () => {
         </div>
       )}
 
+      {/* TAB 7: Chrome Browser Agent Integration */}
+      {activeTab === "browser" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: "1.5rem" }}>
+          {/* Header Banner */}
+          <div style={{
+            background: "#0f172a",
+            padding: "1.25rem 1.5rem",
+            borderRadius: "8px",
+            border: "1px solid #1e293b",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center"
+          }}>
+            <div>
+              <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", marginBottom: "0.25rem" }}>
+                <Globe size={22} color="#38bdf8" />
+                <h3 style={{ margin: 0, fontSize: "1.1rem", fontWeight: 700, color: "#f8fafc" }}>
+                  Google Chrome Browser Agent — Manifest V3
+                </h3>
+                <span style={{
+                  padding: "0.2rem 0.6rem",
+                  borderRadius: "9999px",
+                  fontSize: "0.75rem",
+                  fontWeight: 700,
+                  background: browserData?.is_connected ? "rgba(16, 185, 129, 0.15)" : "rgba(239, 68, 68, 0.15)",
+                  color: browserData?.is_connected ? "#10b981" : "#ef4444",
+                  border: `1px solid ${browserData?.is_connected ? "rgba(16, 185, 129, 0.3)" : "rgba(239, 68, 68, 0.3)"}`
+                }}>
+                  {browserData?.is_connected ? "CONNECTED (ONLINE)" : "DISCONNECTED"}
+                </span>
+              </div>
+              <p style={{ margin: 0, fontSize: "0.85rem", color: "#94a3b8" }}>
+                Zero-Trust browser companion for AMOJA AI. Connects locally to <code>127.0.0.1:8000</code>.
+              </p>
+            </div>
+
+            <div style={{ display: "flex", gap: "0.75rem" }}>
+              <button
+                onClick={() => {
+                  const isPaused = browserData?.session?.is_paused;
+                  toggleBrowserPause(!isPaused).then(() => {
+                    setBrowserNotice(isPaused ? "Browser agent protection resumed" : "Browser agent protection paused");
+                    loadBrowserData();
+                  });
+                }}
+                className="btn btn-secondary"
+                style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}
+              >
+                {browserData?.session?.is_paused ? <Play size={16} /> : <Pause size={16} />}
+                {browserData?.session?.is_paused ? "Resume Protection" : "Pause Agent"}
+              </button>
+              <button
+                onClick={loadBrowserData}
+                className="btn btn-secondary"
+                style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}
+              >
+                <RefreshCw size={16} /> Refresh
+              </button>
+            </div>
+          </div>
+
+          {browserNotice && (
+            <div style={{ padding: "0.75rem 1rem", background: "rgba(6, 182, 212, 0.15)", border: "1px solid #06b6d4", borderRadius: "6px", color: "#38bdf8", fontSize: "0.85rem" }}>
+              {browserNotice}
+            </div>
+          )}
+
+          {/* Active Tab Card */}
+          <div style={{ background: "#0f172a", padding: "1.25rem", borderRadius: "8px", border: "1px solid #1e293b" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.75rem" }}>
+              <span style={{ fontSize: "0.8rem", fontWeight: 700, color: "#64748b", letterSpacing: "0.5px" }}>
+                CURRENT ACTIVE BROWSER TAB
+              </span>
+              {browserTab?.domain && (
+                <span style={{ fontSize: "0.75rem", background: "rgba(6, 182, 212, 0.15)", color: "#38bdf8", padding: "0.15rem 0.5rem", borderRadius: "4px", fontFamily: "monospace" }}>
+                  {browserTab.domain}
+                </span>
+              )}
+            </div>
+
+            {browserTab ? (
+              <div>
+                <h4 style={{ margin: "0 0 0.4rem 0", fontSize: "1rem", color: "#f8fafc" }}>
+                  {browserTab.title}
+                </h4>
+                <div style={{ fontFamily: "monospace", fontSize: "0.8rem", color: "#94a3b8", wordBreak: "break-all", marginBottom: "1rem" }}>
+                  {browserTab.url}
+                </div>
+                <div style={{ display: "flex", gap: "0.5rem" }}>
+                  <button
+                    onClick={() => {
+                      requestBrowserAction("read_page").then(() => {
+                        setBrowserNotice("Webpage reading action dispatched to Chrome Extension.");
+                      }).catch((err) => setBrowserNotice(`Error: ${err.message}`));
+                    }}
+                    className="btn btn-primary"
+                    style={{ fontSize: "0.8rem", padding: "0.4rem 0.8rem" }}
+                  >
+                    Read Page with AMOJA
+                  </button>
+                  <button
+                    onClick={() => {
+                      requestBrowserAction("screenshot").then((res) => {
+                        setBrowserNotice(`Screenshot requested (Approval #${res.approval_id} required).`);
+                      }).catch((err) => setBrowserNotice(`Error: ${err.message}`));
+                    }}
+                    className="btn btn-secondary"
+                    style={{ fontSize: "0.8rem", padding: "0.4rem 0.8rem" }}
+                  >
+                    Capture Screenshot (Requires Approval)
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div style={{ color: "#64748b", fontSize: "0.85rem", fontStyle: "italic" }}>
+                No active tab reported yet. Open Google Chrome with the AgentShield extension loaded.
+              </div>
+            )}
+          </div>
+
+          {/* Zero-Trust Permission Controls */}
+          <div style={{ background: "#0f172a", padding: "1.25rem", borderRadius: "8px", border: "1px solid #1e293b" }}>
+            <h4 style={{ margin: "0 0 1rem 0", fontSize: "0.95rem", fontWeight: 600, color: "#f8fafc" }}>
+              Zero-Trust Browser Permission Policies
+            </h4>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "0.75rem" }}>
+              {(browserData?.consents || []).map((c: any) => (
+                <div
+                  key={c.permission_key}
+                  style={{
+                    background: "#1e293b",
+                    padding: "0.75rem 1rem",
+                    borderRadius: "6px",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center"
+                  }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: "0.85rem", color: "#f8fafc" }}>{c.display_name}</div>
+                    <div style={{ fontSize: "0.75rem", color: "#94a3b8" }}>{c.description}</div>
+                  </div>
+                  <button
+                    onClick={() => {
+                      updateBrowserConsent(c.permission_key, !c.granted).then(() => {
+                        loadBrowserData();
+                      });
+                    }}
+                    style={{
+                      padding: "0.25rem 0.6rem",
+                      borderRadius: "4px",
+                      border: "none",
+                      fontSize: "0.75rem",
+                      fontWeight: 700,
+                      cursor: "pointer",
+                      background: c.granted ? "rgba(16, 185, 129, 0.2)" : "rgba(239, 68, 68, 0.2)",
+                      color: c.granted ? "#10b981" : "#ef4444"
+                    }}
+                  >
+                    {c.granted ? "ENABLED" : "REVOKED"}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Setup Instructions Card */}
+          <div style={{ background: "#0f172a", padding: "1.25rem", borderRadius: "8px", border: "1px solid #1e293b" }}>
+            <h4 style={{ margin: "0 0 0.5rem 0", fontSize: "0.95rem", fontWeight: 600, color: "#f8fafc" }}>
+              How to Load Extension in Google Chrome
+            </h4>
+            <ol style={{ margin: 0, paddingLeft: "1.25rem", color: "#94a3b8", fontSize: "0.85rem", lineHeight: 1.6 }}>
+              <li>Open Google Chrome and navigate to <code>chrome://extensions/</code></li>
+              <li>Toggle <strong>Developer mode</strong> ON in the upper-right corner.</li>
+              <li>Click <strong>Load unpacked</strong> and select the directory:
+                <code style={{ display: "block", background: "#1e293b", padding: "0.4rem 0.6rem", borderRadius: "4px", margin: "0.4rem 0", color: "#38bdf8" }}>
+                  E:\AgentShield_Starter_Project\browser-extension
+                </code>
+              </li>
+              <li>The AgentShield Chrome icon will appear in your browser toolbar with status <strong>ON</strong>.</li>
+            </ol>
+          </div>
+        </div>
+      )}
+
       {/* TAB 2: PROCESSES */}
       {activeTab === "processes" && (
         <div className="card" style={{ padding: "1.25rem", background: "#0f172a" }}>
@@ -667,6 +1255,191 @@ export const EndpointSecurityPage: React.FC = () => {
                 )}
               </tbody>
             </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 7: Chrome Browser Agent Integration */}
+      {activeTab === "browser" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: "1.5rem" }}>
+          {/* Header Banner */}
+          <div style={{
+            background: "#0f172a",
+            padding: "1.25rem 1.5rem",
+            borderRadius: "8px",
+            border: "1px solid #1e293b",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center"
+          }}>
+            <div>
+              <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", marginBottom: "0.25rem" }}>
+                <Globe size={22} color="#38bdf8" />
+                <h3 style={{ margin: 0, fontSize: "1.1rem", fontWeight: 700, color: "#f8fafc" }}>
+                  Google Chrome Browser Agent — Manifest V3
+                </h3>
+                <span style={{
+                  padding: "0.2rem 0.6rem",
+                  borderRadius: "9999px",
+                  fontSize: "0.75rem",
+                  fontWeight: 700,
+                  background: browserData?.is_connected ? "rgba(16, 185, 129, 0.15)" : "rgba(239, 68, 68, 0.15)",
+                  color: browserData?.is_connected ? "#10b981" : "#ef4444",
+                  border: `1px solid ${browserData?.is_connected ? "rgba(16, 185, 129, 0.3)" : "rgba(239, 68, 68, 0.3)"}`
+                }}>
+                  {browserData?.is_connected ? "CONNECTED (ONLINE)" : "DISCONNECTED"}
+                </span>
+              </div>
+              <p style={{ margin: 0, fontSize: "0.85rem", color: "#94a3b8" }}>
+                Zero-Trust browser companion for AMOJA AI. Connects locally to <code>127.0.0.1:8000</code>.
+              </p>
+            </div>
+
+            <div style={{ display: "flex", gap: "0.75rem" }}>
+              <button
+                onClick={() => {
+                  const isPaused = browserData?.session?.is_paused;
+                  toggleBrowserPause(!isPaused).then(() => {
+                    setBrowserNotice(isPaused ? "Browser agent protection resumed" : "Browser agent protection paused");
+                    loadBrowserData();
+                  });
+                }}
+                className="btn btn-secondary"
+                style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}
+              >
+                {browserData?.session?.is_paused ? <Play size={16} /> : <Pause size={16} />}
+                {browserData?.session?.is_paused ? "Resume Protection" : "Pause Agent"}
+              </button>
+              <button
+                onClick={loadBrowserData}
+                className="btn btn-secondary"
+                style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}
+              >
+                <RefreshCw size={16} /> Refresh
+              </button>
+            </div>
+          </div>
+
+          {browserNotice && (
+            <div style={{ padding: "0.75rem 1rem", background: "rgba(6, 182, 212, 0.15)", border: "1px solid #06b6d4", borderRadius: "6px", color: "#38bdf8", fontSize: "0.85rem" }}>
+              {browserNotice}
+            </div>
+          )}
+
+          {/* Active Tab Card */}
+          <div style={{ background: "#0f172a", padding: "1.25rem", borderRadius: "8px", border: "1px solid #1e293b" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.75rem" }}>
+              <span style={{ fontSize: "0.8rem", fontWeight: 700, color: "#64748b", letterSpacing: "0.5px" }}>
+                CURRENT ACTIVE BROWSER TAB
+              </span>
+              {browserTab?.domain && (
+                <span style={{ fontSize: "0.75rem", background: "rgba(6, 182, 212, 0.15)", color: "#38bdf8", padding: "0.15rem 0.5rem", borderRadius: "4px", fontFamily: "monospace" }}>
+                  {browserTab.domain}
+                </span>
+              )}
+            </div>
+
+            {browserTab ? (
+              <div>
+                <h4 style={{ margin: "0 0 0.4rem 0", fontSize: "1rem", color: "#f8fafc" }}>
+                  {browserTab.title}
+                </h4>
+                <div style={{ fontFamily: "monospace", fontSize: "0.8rem", color: "#94a3b8", wordBreak: "break-all", marginBottom: "1rem" }}>
+                  {browserTab.url}
+                </div>
+                <div style={{ display: "flex", gap: "0.5rem" }}>
+                  <button
+                    onClick={() => {
+                      requestBrowserAction("read_page").then(() => {
+                        setBrowserNotice("Webpage reading action dispatched to Chrome Extension.");
+                      }).catch((err) => setBrowserNotice(`Error: ${err.message}`));
+                    }}
+                    className="btn btn-primary"
+                    style={{ fontSize: "0.8rem", padding: "0.4rem 0.8rem" }}
+                  >
+                    Read Page with AMOJA
+                  </button>
+                  <button
+                    onClick={() => {
+                      requestBrowserAction("screenshot").then((res) => {
+                        setBrowserNotice(`Screenshot requested (Approval #${res.approval_id} required).`);
+                      }).catch((err) => setBrowserNotice(`Error: ${err.message}`));
+                    }}
+                    className="btn btn-secondary"
+                    style={{ fontSize: "0.8rem", padding: "0.4rem 0.8rem" }}
+                  >
+                    Capture Screenshot (Requires Approval)
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div style={{ color: "#64748b", fontSize: "0.85rem", fontStyle: "italic" }}>
+                No active tab reported yet. Open Google Chrome with the AgentShield extension loaded.
+              </div>
+            )}
+          </div>
+
+          {/* Zero-Trust Permission Controls */}
+          <div style={{ background: "#0f172a", padding: "1.25rem", borderRadius: "8px", border: "1px solid #1e293b" }}>
+            <h4 style={{ margin: "0 0 1rem 0", fontSize: "0.95rem", fontWeight: 600, color: "#f8fafc" }}>
+              Zero-Trust Browser Permission Policies
+            </h4>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "0.75rem" }}>
+              {(browserData?.consents || []).map((c: any) => (
+                <div
+                  key={c.permission_key}
+                  style={{
+                    background: "#1e293b",
+                    padding: "0.75rem 1rem",
+                    borderRadius: "6px",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center"
+                  }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: "0.85rem", color: "#f8fafc" }}>{c.display_name}</div>
+                    <div style={{ fontSize: "0.75rem", color: "#94a3b8" }}>{c.description}</div>
+                  </div>
+                  <button
+                    onClick={() => {
+                      updateBrowserConsent(c.permission_key, !c.granted).then(() => {
+                        loadBrowserData();
+                      });
+                    }}
+                    style={{
+                      padding: "0.25rem 0.6rem",
+                      borderRadius: "4px",
+                      border: "none",
+                      fontSize: "0.75rem",
+                      fontWeight: 700,
+                      cursor: "pointer",
+                      background: c.granted ? "rgba(16, 185, 129, 0.2)" : "rgba(239, 68, 68, 0.2)",
+                      color: c.granted ? "#10b981" : "#ef4444"
+                    }}
+                  >
+                    {c.granted ? "ENABLED" : "REVOKED"}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Setup Instructions Card */}
+          <div style={{ background: "#0f172a", padding: "1.25rem", borderRadius: "8px", border: "1px solid #1e293b" }}>
+            <h4 style={{ margin: "0 0 0.5rem 0", fontSize: "0.95rem", fontWeight: 600, color: "#f8fafc" }}>
+              How to Load Extension in Google Chrome
+            </h4>
+            <ol style={{ margin: 0, paddingLeft: "1.25rem", color: "#94a3b8", fontSize: "0.85rem", lineHeight: 1.6 }}>
+              <li>Open Google Chrome and navigate to <code>chrome://extensions/</code></li>
+              <li>Toggle <strong>Developer mode</strong> ON in the upper-right corner.</li>
+              <li>Click <strong>Load unpacked</strong> and select the directory:
+                <code style={{ display: "block", background: "#1e293b", padding: "0.4rem 0.6rem", borderRadius: "4px", margin: "0.4rem 0", color: "#38bdf8" }}>
+                  E:\AgentShield_Starter_Project\browser-extension
+                </code>
+              </li>
+              <li>The AgentShield Chrome icon will appear in your browser toolbar with status <strong>ON</strong>.</li>
+            </ol>
           </div>
         </div>
       )}
@@ -755,6 +1528,191 @@ export const EndpointSecurityPage: React.FC = () => {
         </div>
       )}
 
+      {/* TAB 7: Chrome Browser Agent Integration */}
+      {activeTab === "browser" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: "1.5rem" }}>
+          {/* Header Banner */}
+          <div style={{
+            background: "#0f172a",
+            padding: "1.25rem 1.5rem",
+            borderRadius: "8px",
+            border: "1px solid #1e293b",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center"
+          }}>
+            <div>
+              <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", marginBottom: "0.25rem" }}>
+                <Globe size={22} color="#38bdf8" />
+                <h3 style={{ margin: 0, fontSize: "1.1rem", fontWeight: 700, color: "#f8fafc" }}>
+                  Google Chrome Browser Agent — Manifest V3
+                </h3>
+                <span style={{
+                  padding: "0.2rem 0.6rem",
+                  borderRadius: "9999px",
+                  fontSize: "0.75rem",
+                  fontWeight: 700,
+                  background: browserData?.is_connected ? "rgba(16, 185, 129, 0.15)" : "rgba(239, 68, 68, 0.15)",
+                  color: browserData?.is_connected ? "#10b981" : "#ef4444",
+                  border: `1px solid ${browserData?.is_connected ? "rgba(16, 185, 129, 0.3)" : "rgba(239, 68, 68, 0.3)"}`
+                }}>
+                  {browserData?.is_connected ? "CONNECTED (ONLINE)" : "DISCONNECTED"}
+                </span>
+              </div>
+              <p style={{ margin: 0, fontSize: "0.85rem", color: "#94a3b8" }}>
+                Zero-Trust browser companion for AMOJA AI. Connects locally to <code>127.0.0.1:8000</code>.
+              </p>
+            </div>
+
+            <div style={{ display: "flex", gap: "0.75rem" }}>
+              <button
+                onClick={() => {
+                  const isPaused = browserData?.session?.is_paused;
+                  toggleBrowserPause(!isPaused).then(() => {
+                    setBrowserNotice(isPaused ? "Browser agent protection resumed" : "Browser agent protection paused");
+                    loadBrowserData();
+                  });
+                }}
+                className="btn btn-secondary"
+                style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}
+              >
+                {browserData?.session?.is_paused ? <Play size={16} /> : <Pause size={16} />}
+                {browserData?.session?.is_paused ? "Resume Protection" : "Pause Agent"}
+              </button>
+              <button
+                onClick={loadBrowserData}
+                className="btn btn-secondary"
+                style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}
+              >
+                <RefreshCw size={16} /> Refresh
+              </button>
+            </div>
+          </div>
+
+          {browserNotice && (
+            <div style={{ padding: "0.75rem 1rem", background: "rgba(6, 182, 212, 0.15)", border: "1px solid #06b6d4", borderRadius: "6px", color: "#38bdf8", fontSize: "0.85rem" }}>
+              {browserNotice}
+            </div>
+          )}
+
+          {/* Active Tab Card */}
+          <div style={{ background: "#0f172a", padding: "1.25rem", borderRadius: "8px", border: "1px solid #1e293b" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.75rem" }}>
+              <span style={{ fontSize: "0.8rem", fontWeight: 700, color: "#64748b", letterSpacing: "0.5px" }}>
+                CURRENT ACTIVE BROWSER TAB
+              </span>
+              {browserTab?.domain && (
+                <span style={{ fontSize: "0.75rem", background: "rgba(6, 182, 212, 0.15)", color: "#38bdf8", padding: "0.15rem 0.5rem", borderRadius: "4px", fontFamily: "monospace" }}>
+                  {browserTab.domain}
+                </span>
+              )}
+            </div>
+
+            {browserTab ? (
+              <div>
+                <h4 style={{ margin: "0 0 0.4rem 0", fontSize: "1rem", color: "#f8fafc" }}>
+                  {browserTab.title}
+                </h4>
+                <div style={{ fontFamily: "monospace", fontSize: "0.8rem", color: "#94a3b8", wordBreak: "break-all", marginBottom: "1rem" }}>
+                  {browserTab.url}
+                </div>
+                <div style={{ display: "flex", gap: "0.5rem" }}>
+                  <button
+                    onClick={() => {
+                      requestBrowserAction("read_page").then(() => {
+                        setBrowserNotice("Webpage reading action dispatched to Chrome Extension.");
+                      }).catch((err) => setBrowserNotice(`Error: ${err.message}`));
+                    }}
+                    className="btn btn-primary"
+                    style={{ fontSize: "0.8rem", padding: "0.4rem 0.8rem" }}
+                  >
+                    Read Page with AMOJA
+                  </button>
+                  <button
+                    onClick={() => {
+                      requestBrowserAction("screenshot").then((res) => {
+                        setBrowserNotice(`Screenshot requested (Approval #${res.approval_id} required).`);
+                      }).catch((err) => setBrowserNotice(`Error: ${err.message}`));
+                    }}
+                    className="btn btn-secondary"
+                    style={{ fontSize: "0.8rem", padding: "0.4rem 0.8rem" }}
+                  >
+                    Capture Screenshot (Requires Approval)
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div style={{ color: "#64748b", fontSize: "0.85rem", fontStyle: "italic" }}>
+                No active tab reported yet. Open Google Chrome with the AgentShield extension loaded.
+              </div>
+            )}
+          </div>
+
+          {/* Zero-Trust Permission Controls */}
+          <div style={{ background: "#0f172a", padding: "1.25rem", borderRadius: "8px", border: "1px solid #1e293b" }}>
+            <h4 style={{ margin: "0 0 1rem 0", fontSize: "0.95rem", fontWeight: 600, color: "#f8fafc" }}>
+              Zero-Trust Browser Permission Policies
+            </h4>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "0.75rem" }}>
+              {(browserData?.consents || []).map((c: any) => (
+                <div
+                  key={c.permission_key}
+                  style={{
+                    background: "#1e293b",
+                    padding: "0.75rem 1rem",
+                    borderRadius: "6px",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center"
+                  }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: "0.85rem", color: "#f8fafc" }}>{c.display_name}</div>
+                    <div style={{ fontSize: "0.75rem", color: "#94a3b8" }}>{c.description}</div>
+                  </div>
+                  <button
+                    onClick={() => {
+                      updateBrowserConsent(c.permission_key, !c.granted).then(() => {
+                        loadBrowserData();
+                      });
+                    }}
+                    style={{
+                      padding: "0.25rem 0.6rem",
+                      borderRadius: "4px",
+                      border: "none",
+                      fontSize: "0.75rem",
+                      fontWeight: 700,
+                      cursor: "pointer",
+                      background: c.granted ? "rgba(16, 185, 129, 0.2)" : "rgba(239, 68, 68, 0.2)",
+                      color: c.granted ? "#10b981" : "#ef4444"
+                    }}
+                  >
+                    {c.granted ? "ENABLED" : "REVOKED"}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Setup Instructions Card */}
+          <div style={{ background: "#0f172a", padding: "1.25rem", borderRadius: "8px", border: "1px solid #1e293b" }}>
+            <h4 style={{ margin: "0 0 0.5rem 0", fontSize: "0.95rem", fontWeight: 600, color: "#f8fafc" }}>
+              How to Load Extension in Google Chrome
+            </h4>
+            <ol style={{ margin: 0, paddingLeft: "1.25rem", color: "#94a3b8", fontSize: "0.85rem", lineHeight: 1.6 }}>
+              <li>Open Google Chrome and navigate to <code>chrome://extensions/</code></li>
+              <li>Toggle <strong>Developer mode</strong> ON in the upper-right corner.</li>
+              <li>Click <strong>Load unpacked</strong> and select the directory:
+                <code style={{ display: "block", background: "#1e293b", padding: "0.4rem 0.6rem", borderRadius: "4px", margin: "0.4rem 0", color: "#38bdf8" }}>
+                  E:\AgentShield_Starter_Project\browser-extension
+                </code>
+              </li>
+              <li>The AgentShield Chrome icon will appear in your browser toolbar with status <strong>ON</strong>.</li>
+            </ol>
+          </div>
+        </div>
+      )}
+
       {/* TAB 4: HOST FIREWALL */}
       {activeTab === "firewall" && (
         <div className="card" style={{ padding: "1.5rem", background: "#0f172a" }}>
@@ -822,6 +1780,191 @@ export const EndpointSecurityPage: React.FC = () => {
         </div>
       )}
 
+      {/* TAB 7: Chrome Browser Agent Integration */}
+      {activeTab === "browser" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: "1.5rem" }}>
+          {/* Header Banner */}
+          <div style={{
+            background: "#0f172a",
+            padding: "1.25rem 1.5rem",
+            borderRadius: "8px",
+            border: "1px solid #1e293b",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center"
+          }}>
+            <div>
+              <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", marginBottom: "0.25rem" }}>
+                <Globe size={22} color="#38bdf8" />
+                <h3 style={{ margin: 0, fontSize: "1.1rem", fontWeight: 700, color: "#f8fafc" }}>
+                  Google Chrome Browser Agent — Manifest V3
+                </h3>
+                <span style={{
+                  padding: "0.2rem 0.6rem",
+                  borderRadius: "9999px",
+                  fontSize: "0.75rem",
+                  fontWeight: 700,
+                  background: browserData?.is_connected ? "rgba(16, 185, 129, 0.15)" : "rgba(239, 68, 68, 0.15)",
+                  color: browserData?.is_connected ? "#10b981" : "#ef4444",
+                  border: `1px solid ${browserData?.is_connected ? "rgba(16, 185, 129, 0.3)" : "rgba(239, 68, 68, 0.3)"}`
+                }}>
+                  {browserData?.is_connected ? "CONNECTED (ONLINE)" : "DISCONNECTED"}
+                </span>
+              </div>
+              <p style={{ margin: 0, fontSize: "0.85rem", color: "#94a3b8" }}>
+                Zero-Trust browser companion for AMOJA AI. Connects locally to <code>127.0.0.1:8000</code>.
+              </p>
+            </div>
+
+            <div style={{ display: "flex", gap: "0.75rem" }}>
+              <button
+                onClick={() => {
+                  const isPaused = browserData?.session?.is_paused;
+                  toggleBrowserPause(!isPaused).then(() => {
+                    setBrowserNotice(isPaused ? "Browser agent protection resumed" : "Browser agent protection paused");
+                    loadBrowserData();
+                  });
+                }}
+                className="btn btn-secondary"
+                style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}
+              >
+                {browserData?.session?.is_paused ? <Play size={16} /> : <Pause size={16} />}
+                {browserData?.session?.is_paused ? "Resume Protection" : "Pause Agent"}
+              </button>
+              <button
+                onClick={loadBrowserData}
+                className="btn btn-secondary"
+                style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}
+              >
+                <RefreshCw size={16} /> Refresh
+              </button>
+            </div>
+          </div>
+
+          {browserNotice && (
+            <div style={{ padding: "0.75rem 1rem", background: "rgba(6, 182, 212, 0.15)", border: "1px solid #06b6d4", borderRadius: "6px", color: "#38bdf8", fontSize: "0.85rem" }}>
+              {browserNotice}
+            </div>
+          )}
+
+          {/* Active Tab Card */}
+          <div style={{ background: "#0f172a", padding: "1.25rem", borderRadius: "8px", border: "1px solid #1e293b" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.75rem" }}>
+              <span style={{ fontSize: "0.8rem", fontWeight: 700, color: "#64748b", letterSpacing: "0.5px" }}>
+                CURRENT ACTIVE BROWSER TAB
+              </span>
+              {browserTab?.domain && (
+                <span style={{ fontSize: "0.75rem", background: "rgba(6, 182, 212, 0.15)", color: "#38bdf8", padding: "0.15rem 0.5rem", borderRadius: "4px", fontFamily: "monospace" }}>
+                  {browserTab.domain}
+                </span>
+              )}
+            </div>
+
+            {browserTab ? (
+              <div>
+                <h4 style={{ margin: "0 0 0.4rem 0", fontSize: "1rem", color: "#f8fafc" }}>
+                  {browserTab.title}
+                </h4>
+                <div style={{ fontFamily: "monospace", fontSize: "0.8rem", color: "#94a3b8", wordBreak: "break-all", marginBottom: "1rem" }}>
+                  {browserTab.url}
+                </div>
+                <div style={{ display: "flex", gap: "0.5rem" }}>
+                  <button
+                    onClick={() => {
+                      requestBrowserAction("read_page").then(() => {
+                        setBrowserNotice("Webpage reading action dispatched to Chrome Extension.");
+                      }).catch((err) => setBrowserNotice(`Error: ${err.message}`));
+                    }}
+                    className="btn btn-primary"
+                    style={{ fontSize: "0.8rem", padding: "0.4rem 0.8rem" }}
+                  >
+                    Read Page with AMOJA
+                  </button>
+                  <button
+                    onClick={() => {
+                      requestBrowserAction("screenshot").then((res) => {
+                        setBrowserNotice(`Screenshot requested (Approval #${res.approval_id} required).`);
+                      }).catch((err) => setBrowserNotice(`Error: ${err.message}`));
+                    }}
+                    className="btn btn-secondary"
+                    style={{ fontSize: "0.8rem", padding: "0.4rem 0.8rem" }}
+                  >
+                    Capture Screenshot (Requires Approval)
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div style={{ color: "#64748b", fontSize: "0.85rem", fontStyle: "italic" }}>
+                No active tab reported yet. Open Google Chrome with the AgentShield extension loaded.
+              </div>
+            )}
+          </div>
+
+          {/* Zero-Trust Permission Controls */}
+          <div style={{ background: "#0f172a", padding: "1.25rem", borderRadius: "8px", border: "1px solid #1e293b" }}>
+            <h4 style={{ margin: "0 0 1rem 0", fontSize: "0.95rem", fontWeight: 600, color: "#f8fafc" }}>
+              Zero-Trust Browser Permission Policies
+            </h4>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "0.75rem" }}>
+              {(browserData?.consents || []).map((c: any) => (
+                <div
+                  key={c.permission_key}
+                  style={{
+                    background: "#1e293b",
+                    padding: "0.75rem 1rem",
+                    borderRadius: "6px",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center"
+                  }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: "0.85rem", color: "#f8fafc" }}>{c.display_name}</div>
+                    <div style={{ fontSize: "0.75rem", color: "#94a3b8" }}>{c.description}</div>
+                  </div>
+                  <button
+                    onClick={() => {
+                      updateBrowserConsent(c.permission_key, !c.granted).then(() => {
+                        loadBrowserData();
+                      });
+                    }}
+                    style={{
+                      padding: "0.25rem 0.6rem",
+                      borderRadius: "4px",
+                      border: "none",
+                      fontSize: "0.75rem",
+                      fontWeight: 700,
+                      cursor: "pointer",
+                      background: c.granted ? "rgba(16, 185, 129, 0.2)" : "rgba(239, 68, 68, 0.2)",
+                      color: c.granted ? "#10b981" : "#ef4444"
+                    }}
+                  >
+                    {c.granted ? "ENABLED" : "REVOKED"}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Setup Instructions Card */}
+          <div style={{ background: "#0f172a", padding: "1.25rem", borderRadius: "8px", border: "1px solid #1e293b" }}>
+            <h4 style={{ margin: "0 0 0.5rem 0", fontSize: "0.95rem", fontWeight: 600, color: "#f8fafc" }}>
+              How to Load Extension in Google Chrome
+            </h4>
+            <ol style={{ margin: 0, paddingLeft: "1.25rem", color: "#94a3b8", fontSize: "0.85rem", lineHeight: 1.6 }}>
+              <li>Open Google Chrome and navigate to <code>chrome://extensions/</code></li>
+              <li>Toggle <strong>Developer mode</strong> ON in the upper-right corner.</li>
+              <li>Click <strong>Load unpacked</strong> and select the directory:
+                <code style={{ display: "block", background: "#1e293b", padding: "0.4rem 0.6rem", borderRadius: "4px", margin: "0.4rem 0", color: "#38bdf8" }}>
+                  E:\AgentShield_Starter_Project\browser-extension
+                </code>
+              </li>
+              <li>The AgentShield Chrome icon will appear in your browser toolbar with status <strong>ON</strong>.</li>
+            </ol>
+          </div>
+        </div>
+      )}
+
       {/* TAB 5: ALERTS */}
       {activeTab === "alerts" && (
         <div style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
@@ -881,6 +2024,191 @@ export const EndpointSecurityPage: React.FC = () => {
               </div>
             ))
           )}
+        </div>
+      )}
+
+      {/* TAB 7: Chrome Browser Agent Integration */}
+      {activeTab === "browser" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: "1.5rem" }}>
+          {/* Header Banner */}
+          <div style={{
+            background: "#0f172a",
+            padding: "1.25rem 1.5rem",
+            borderRadius: "8px",
+            border: "1px solid #1e293b",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center"
+          }}>
+            <div>
+              <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", marginBottom: "0.25rem" }}>
+                <Globe size={22} color="#38bdf8" />
+                <h3 style={{ margin: 0, fontSize: "1.1rem", fontWeight: 700, color: "#f8fafc" }}>
+                  Google Chrome Browser Agent — Manifest V3
+                </h3>
+                <span style={{
+                  padding: "0.2rem 0.6rem",
+                  borderRadius: "9999px",
+                  fontSize: "0.75rem",
+                  fontWeight: 700,
+                  background: browserData?.is_connected ? "rgba(16, 185, 129, 0.15)" : "rgba(239, 68, 68, 0.15)",
+                  color: browserData?.is_connected ? "#10b981" : "#ef4444",
+                  border: `1px solid ${browserData?.is_connected ? "rgba(16, 185, 129, 0.3)" : "rgba(239, 68, 68, 0.3)"}`
+                }}>
+                  {browserData?.is_connected ? "CONNECTED (ONLINE)" : "DISCONNECTED"}
+                </span>
+              </div>
+              <p style={{ margin: 0, fontSize: "0.85rem", color: "#94a3b8" }}>
+                Zero-Trust browser companion for AMOJA AI. Connects locally to <code>127.0.0.1:8000</code>.
+              </p>
+            </div>
+
+            <div style={{ display: "flex", gap: "0.75rem" }}>
+              <button
+                onClick={() => {
+                  const isPaused = browserData?.session?.is_paused;
+                  toggleBrowserPause(!isPaused).then(() => {
+                    setBrowserNotice(isPaused ? "Browser agent protection resumed" : "Browser agent protection paused");
+                    loadBrowserData();
+                  });
+                }}
+                className="btn btn-secondary"
+                style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}
+              >
+                {browserData?.session?.is_paused ? <Play size={16} /> : <Pause size={16} />}
+                {browserData?.session?.is_paused ? "Resume Protection" : "Pause Agent"}
+              </button>
+              <button
+                onClick={loadBrowserData}
+                className="btn btn-secondary"
+                style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}
+              >
+                <RefreshCw size={16} /> Refresh
+              </button>
+            </div>
+          </div>
+
+          {browserNotice && (
+            <div style={{ padding: "0.75rem 1rem", background: "rgba(6, 182, 212, 0.15)", border: "1px solid #06b6d4", borderRadius: "6px", color: "#38bdf8", fontSize: "0.85rem" }}>
+              {browserNotice}
+            </div>
+          )}
+
+          {/* Active Tab Card */}
+          <div style={{ background: "#0f172a", padding: "1.25rem", borderRadius: "8px", border: "1px solid #1e293b" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.75rem" }}>
+              <span style={{ fontSize: "0.8rem", fontWeight: 700, color: "#64748b", letterSpacing: "0.5px" }}>
+                CURRENT ACTIVE BROWSER TAB
+              </span>
+              {browserTab?.domain && (
+                <span style={{ fontSize: "0.75rem", background: "rgba(6, 182, 212, 0.15)", color: "#38bdf8", padding: "0.15rem 0.5rem", borderRadius: "4px", fontFamily: "monospace" }}>
+                  {browserTab.domain}
+                </span>
+              )}
+            </div>
+
+            {browserTab ? (
+              <div>
+                <h4 style={{ margin: "0 0 0.4rem 0", fontSize: "1rem", color: "#f8fafc" }}>
+                  {browserTab.title}
+                </h4>
+                <div style={{ fontFamily: "monospace", fontSize: "0.8rem", color: "#94a3b8", wordBreak: "break-all", marginBottom: "1rem" }}>
+                  {browserTab.url}
+                </div>
+                <div style={{ display: "flex", gap: "0.5rem" }}>
+                  <button
+                    onClick={() => {
+                      requestBrowserAction("read_page").then(() => {
+                        setBrowserNotice("Webpage reading action dispatched to Chrome Extension.");
+                      }).catch((err) => setBrowserNotice(`Error: ${err.message}`));
+                    }}
+                    className="btn btn-primary"
+                    style={{ fontSize: "0.8rem", padding: "0.4rem 0.8rem" }}
+                  >
+                    Read Page with AMOJA
+                  </button>
+                  <button
+                    onClick={() => {
+                      requestBrowserAction("screenshot").then((res) => {
+                        setBrowserNotice(`Screenshot requested (Approval #${res.approval_id} required).`);
+                      }).catch((err) => setBrowserNotice(`Error: ${err.message}`));
+                    }}
+                    className="btn btn-secondary"
+                    style={{ fontSize: "0.8rem", padding: "0.4rem 0.8rem" }}
+                  >
+                    Capture Screenshot (Requires Approval)
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div style={{ color: "#64748b", fontSize: "0.85rem", fontStyle: "italic" }}>
+                No active tab reported yet. Open Google Chrome with the AgentShield extension loaded.
+              </div>
+            )}
+          </div>
+
+          {/* Zero-Trust Permission Controls */}
+          <div style={{ background: "#0f172a", padding: "1.25rem", borderRadius: "8px", border: "1px solid #1e293b" }}>
+            <h4 style={{ margin: "0 0 1rem 0", fontSize: "0.95rem", fontWeight: 600, color: "#f8fafc" }}>
+              Zero-Trust Browser Permission Policies
+            </h4>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "0.75rem" }}>
+              {(browserData?.consents || []).map((c: any) => (
+                <div
+                  key={c.permission_key}
+                  style={{
+                    background: "#1e293b",
+                    padding: "0.75rem 1rem",
+                    borderRadius: "6px",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center"
+                  }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: "0.85rem", color: "#f8fafc" }}>{c.display_name}</div>
+                    <div style={{ fontSize: "0.75rem", color: "#94a3b8" }}>{c.description}</div>
+                  </div>
+                  <button
+                    onClick={() => {
+                      updateBrowserConsent(c.permission_key, !c.granted).then(() => {
+                        loadBrowserData();
+                      });
+                    }}
+                    style={{
+                      padding: "0.25rem 0.6rem",
+                      borderRadius: "4px",
+                      border: "none",
+                      fontSize: "0.75rem",
+                      fontWeight: 700,
+                      cursor: "pointer",
+                      background: c.granted ? "rgba(16, 185, 129, 0.2)" : "rgba(239, 68, 68, 0.2)",
+                      color: c.granted ? "#10b981" : "#ef4444"
+                    }}
+                  >
+                    {c.granted ? "ENABLED" : "REVOKED"}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Setup Instructions Card */}
+          <div style={{ background: "#0f172a", padding: "1.25rem", borderRadius: "8px", border: "1px solid #1e293b" }}>
+            <h4 style={{ margin: "0 0 0.5rem 0", fontSize: "0.95rem", fontWeight: 600, color: "#f8fafc" }}>
+              How to Load Extension in Google Chrome
+            </h4>
+            <ol style={{ margin: 0, paddingLeft: "1.25rem", color: "#94a3b8", fontSize: "0.85rem", lineHeight: 1.6 }}>
+              <li>Open Google Chrome and navigate to <code>chrome://extensions/</code></li>
+              <li>Toggle <strong>Developer mode</strong> ON in the upper-right corner.</li>
+              <li>Click <strong>Load unpacked</strong> and select the directory:
+                <code style={{ display: "block", background: "#1e293b", padding: "0.4rem 0.6rem", borderRadius: "4px", margin: "0.4rem 0", color: "#38bdf8" }}>
+                  E:\AgentShield_Starter_Project\browser-extension
+                </code>
+              </li>
+              <li>The AgentShield Chrome icon will appear in your browser toolbar with status <strong>ON</strong>.</li>
+            </ol>
+          </div>
         </div>
       )}
 
@@ -957,6 +2285,191 @@ export const EndpointSecurityPage: React.FC = () => {
         </div>
       )}
 
+      {/* TAB 7: Chrome Browser Agent Integration */}
+      {activeTab === "browser" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: "1.5rem" }}>
+          {/* Header Banner */}
+          <div style={{
+            background: "#0f172a",
+            padding: "1.25rem 1.5rem",
+            borderRadius: "8px",
+            border: "1px solid #1e293b",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center"
+          }}>
+            <div>
+              <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", marginBottom: "0.25rem" }}>
+                <Globe size={22} color="#38bdf8" />
+                <h3 style={{ margin: 0, fontSize: "1.1rem", fontWeight: 700, color: "#f8fafc" }}>
+                  Google Chrome Browser Agent — Manifest V3
+                </h3>
+                <span style={{
+                  padding: "0.2rem 0.6rem",
+                  borderRadius: "9999px",
+                  fontSize: "0.75rem",
+                  fontWeight: 700,
+                  background: browserData?.is_connected ? "rgba(16, 185, 129, 0.15)" : "rgba(239, 68, 68, 0.15)",
+                  color: browserData?.is_connected ? "#10b981" : "#ef4444",
+                  border: `1px solid ${browserData?.is_connected ? "rgba(16, 185, 129, 0.3)" : "rgba(239, 68, 68, 0.3)"}`
+                }}>
+                  {browserData?.is_connected ? "CONNECTED (ONLINE)" : "DISCONNECTED"}
+                </span>
+              </div>
+              <p style={{ margin: 0, fontSize: "0.85rem", color: "#94a3b8" }}>
+                Zero-Trust browser companion for AMOJA AI. Connects locally to <code>127.0.0.1:8000</code>.
+              </p>
+            </div>
+
+            <div style={{ display: "flex", gap: "0.75rem" }}>
+              <button
+                onClick={() => {
+                  const isPaused = browserData?.session?.is_paused;
+                  toggleBrowserPause(!isPaused).then(() => {
+                    setBrowserNotice(isPaused ? "Browser agent protection resumed" : "Browser agent protection paused");
+                    loadBrowserData();
+                  });
+                }}
+                className="btn btn-secondary"
+                style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}
+              >
+                {browserData?.session?.is_paused ? <Play size={16} /> : <Pause size={16} />}
+                {browserData?.session?.is_paused ? "Resume Protection" : "Pause Agent"}
+              </button>
+              <button
+                onClick={loadBrowserData}
+                className="btn btn-secondary"
+                style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}
+              >
+                <RefreshCw size={16} /> Refresh
+              </button>
+            </div>
+          </div>
+
+          {browserNotice && (
+            <div style={{ padding: "0.75rem 1rem", background: "rgba(6, 182, 212, 0.15)", border: "1px solid #06b6d4", borderRadius: "6px", color: "#38bdf8", fontSize: "0.85rem" }}>
+              {browserNotice}
+            </div>
+          )}
+
+          {/* Active Tab Card */}
+          <div style={{ background: "#0f172a", padding: "1.25rem", borderRadius: "8px", border: "1px solid #1e293b" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.75rem" }}>
+              <span style={{ fontSize: "0.8rem", fontWeight: 700, color: "#64748b", letterSpacing: "0.5px" }}>
+                CURRENT ACTIVE BROWSER TAB
+              </span>
+              {browserTab?.domain && (
+                <span style={{ fontSize: "0.75rem", background: "rgba(6, 182, 212, 0.15)", color: "#38bdf8", padding: "0.15rem 0.5rem", borderRadius: "4px", fontFamily: "monospace" }}>
+                  {browserTab.domain}
+                </span>
+              )}
+            </div>
+
+            {browserTab ? (
+              <div>
+                <h4 style={{ margin: "0 0 0.4rem 0", fontSize: "1rem", color: "#f8fafc" }}>
+                  {browserTab.title}
+                </h4>
+                <div style={{ fontFamily: "monospace", fontSize: "0.8rem", color: "#94a3b8", wordBreak: "break-all", marginBottom: "1rem" }}>
+                  {browserTab.url}
+                </div>
+                <div style={{ display: "flex", gap: "0.5rem" }}>
+                  <button
+                    onClick={() => {
+                      requestBrowserAction("read_page").then(() => {
+                        setBrowserNotice("Webpage reading action dispatched to Chrome Extension.");
+                      }).catch((err) => setBrowserNotice(`Error: ${err.message}`));
+                    }}
+                    className="btn btn-primary"
+                    style={{ fontSize: "0.8rem", padding: "0.4rem 0.8rem" }}
+                  >
+                    Read Page with AMOJA
+                  </button>
+                  <button
+                    onClick={() => {
+                      requestBrowserAction("screenshot").then((res) => {
+                        setBrowserNotice(`Screenshot requested (Approval #${res.approval_id} required).`);
+                      }).catch((err) => setBrowserNotice(`Error: ${err.message}`));
+                    }}
+                    className="btn btn-secondary"
+                    style={{ fontSize: "0.8rem", padding: "0.4rem 0.8rem" }}
+                  >
+                    Capture Screenshot (Requires Approval)
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div style={{ color: "#64748b", fontSize: "0.85rem", fontStyle: "italic" }}>
+                No active tab reported yet. Open Google Chrome with the AgentShield extension loaded.
+              </div>
+            )}
+          </div>
+
+          {/* Zero-Trust Permission Controls */}
+          <div style={{ background: "#0f172a", padding: "1.25rem", borderRadius: "8px", border: "1px solid #1e293b" }}>
+            <h4 style={{ margin: "0 0 1rem 0", fontSize: "0.95rem", fontWeight: 600, color: "#f8fafc" }}>
+              Zero-Trust Browser Permission Policies
+            </h4>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "0.75rem" }}>
+              {(browserData?.consents || []).map((c: any) => (
+                <div
+                  key={c.permission_key}
+                  style={{
+                    background: "#1e293b",
+                    padding: "0.75rem 1rem",
+                    borderRadius: "6px",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center"
+                  }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: "0.85rem", color: "#f8fafc" }}>{c.display_name}</div>
+                    <div style={{ fontSize: "0.75rem", color: "#94a3b8" }}>{c.description}</div>
+                  </div>
+                  <button
+                    onClick={() => {
+                      updateBrowserConsent(c.permission_key, !c.granted).then(() => {
+                        loadBrowserData();
+                      });
+                    }}
+                    style={{
+                      padding: "0.25rem 0.6rem",
+                      borderRadius: "4px",
+                      border: "none",
+                      fontSize: "0.75rem",
+                      fontWeight: 700,
+                      cursor: "pointer",
+                      background: c.granted ? "rgba(16, 185, 129, 0.2)" : "rgba(239, 68, 68, 0.2)",
+                      color: c.granted ? "#10b981" : "#ef4444"
+                    }}
+                  >
+                    {c.granted ? "ENABLED" : "REVOKED"}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Setup Instructions Card */}
+          <div style={{ background: "#0f172a", padding: "1.25rem", borderRadius: "8px", border: "1px solid #1e293b" }}>
+            <h4 style={{ margin: "0 0 0.5rem 0", fontSize: "0.95rem", fontWeight: 600, color: "#f8fafc" }}>
+              How to Load Extension in Google Chrome
+            </h4>
+            <ol style={{ margin: 0, paddingLeft: "1.25rem", color: "#94a3b8", fontSize: "0.85rem", lineHeight: 1.6 }}>
+              <li>Open Google Chrome and navigate to <code>chrome://extensions/</code></li>
+              <li>Toggle <strong>Developer mode</strong> ON in the upper-right corner.</li>
+              <li>Click <strong>Load unpacked</strong> and select the directory:
+                <code style={{ display: "block", background: "#1e293b", padding: "0.4rem 0.6rem", borderRadius: "4px", margin: "0.4rem 0", color: "#38bdf8" }}>
+                  E:\AgentShield_Starter_Project\browser-extension
+                </code>
+              </li>
+              <li>The AgentShield Chrome icon will appear in your browser toolbar with status <strong>ON</strong>.</li>
+            </ol>
+          </div>
+        </div>
+      )}
+
       {/* MODAL: Granular Consent & Permissions */}
       {showConsentModal && (
         <div className="modal-overlay" style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.8)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000 }}>
@@ -1023,6 +2536,191 @@ export const EndpointSecurityPage: React.FC = () => {
         </div>
       )}
 
+      {/* TAB 7: Chrome Browser Agent Integration */}
+      {activeTab === "browser" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: "1.5rem" }}>
+          {/* Header Banner */}
+          <div style={{
+            background: "#0f172a",
+            padding: "1.25rem 1.5rem",
+            borderRadius: "8px",
+            border: "1px solid #1e293b",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center"
+          }}>
+            <div>
+              <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", marginBottom: "0.25rem" }}>
+                <Globe size={22} color="#38bdf8" />
+                <h3 style={{ margin: 0, fontSize: "1.1rem", fontWeight: 700, color: "#f8fafc" }}>
+                  Google Chrome Browser Agent — Manifest V3
+                </h3>
+                <span style={{
+                  padding: "0.2rem 0.6rem",
+                  borderRadius: "9999px",
+                  fontSize: "0.75rem",
+                  fontWeight: 700,
+                  background: browserData?.is_connected ? "rgba(16, 185, 129, 0.15)" : "rgba(239, 68, 68, 0.15)",
+                  color: browserData?.is_connected ? "#10b981" : "#ef4444",
+                  border: `1px solid ${browserData?.is_connected ? "rgba(16, 185, 129, 0.3)" : "rgba(239, 68, 68, 0.3)"}`
+                }}>
+                  {browserData?.is_connected ? "CONNECTED (ONLINE)" : "DISCONNECTED"}
+                </span>
+              </div>
+              <p style={{ margin: 0, fontSize: "0.85rem", color: "#94a3b8" }}>
+                Zero-Trust browser companion for AMOJA AI. Connects locally to <code>127.0.0.1:8000</code>.
+              </p>
+            </div>
+
+            <div style={{ display: "flex", gap: "0.75rem" }}>
+              <button
+                onClick={() => {
+                  const isPaused = browserData?.session?.is_paused;
+                  toggleBrowserPause(!isPaused).then(() => {
+                    setBrowserNotice(isPaused ? "Browser agent protection resumed" : "Browser agent protection paused");
+                    loadBrowserData();
+                  });
+                }}
+                className="btn btn-secondary"
+                style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}
+              >
+                {browserData?.session?.is_paused ? <Play size={16} /> : <Pause size={16} />}
+                {browserData?.session?.is_paused ? "Resume Protection" : "Pause Agent"}
+              </button>
+              <button
+                onClick={loadBrowserData}
+                className="btn btn-secondary"
+                style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}
+              >
+                <RefreshCw size={16} /> Refresh
+              </button>
+            </div>
+          </div>
+
+          {browserNotice && (
+            <div style={{ padding: "0.75rem 1rem", background: "rgba(6, 182, 212, 0.15)", border: "1px solid #06b6d4", borderRadius: "6px", color: "#38bdf8", fontSize: "0.85rem" }}>
+              {browserNotice}
+            </div>
+          )}
+
+          {/* Active Tab Card */}
+          <div style={{ background: "#0f172a", padding: "1.25rem", borderRadius: "8px", border: "1px solid #1e293b" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.75rem" }}>
+              <span style={{ fontSize: "0.8rem", fontWeight: 700, color: "#64748b", letterSpacing: "0.5px" }}>
+                CURRENT ACTIVE BROWSER TAB
+              </span>
+              {browserTab?.domain && (
+                <span style={{ fontSize: "0.75rem", background: "rgba(6, 182, 212, 0.15)", color: "#38bdf8", padding: "0.15rem 0.5rem", borderRadius: "4px", fontFamily: "monospace" }}>
+                  {browserTab.domain}
+                </span>
+              )}
+            </div>
+
+            {browserTab ? (
+              <div>
+                <h4 style={{ margin: "0 0 0.4rem 0", fontSize: "1rem", color: "#f8fafc" }}>
+                  {browserTab.title}
+                </h4>
+                <div style={{ fontFamily: "monospace", fontSize: "0.8rem", color: "#94a3b8", wordBreak: "break-all", marginBottom: "1rem" }}>
+                  {browserTab.url}
+                </div>
+                <div style={{ display: "flex", gap: "0.5rem" }}>
+                  <button
+                    onClick={() => {
+                      requestBrowserAction("read_page").then(() => {
+                        setBrowserNotice("Webpage reading action dispatched to Chrome Extension.");
+                      }).catch((err) => setBrowserNotice(`Error: ${err.message}`));
+                    }}
+                    className="btn btn-primary"
+                    style={{ fontSize: "0.8rem", padding: "0.4rem 0.8rem" }}
+                  >
+                    Read Page with AMOJA
+                  </button>
+                  <button
+                    onClick={() => {
+                      requestBrowserAction("screenshot").then((res) => {
+                        setBrowserNotice(`Screenshot requested (Approval #${res.approval_id} required).`);
+                      }).catch((err) => setBrowserNotice(`Error: ${err.message}`));
+                    }}
+                    className="btn btn-secondary"
+                    style={{ fontSize: "0.8rem", padding: "0.4rem 0.8rem" }}
+                  >
+                    Capture Screenshot (Requires Approval)
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div style={{ color: "#64748b", fontSize: "0.85rem", fontStyle: "italic" }}>
+                No active tab reported yet. Open Google Chrome with the AgentShield extension loaded.
+              </div>
+            )}
+          </div>
+
+          {/* Zero-Trust Permission Controls */}
+          <div style={{ background: "#0f172a", padding: "1.25rem", borderRadius: "8px", border: "1px solid #1e293b" }}>
+            <h4 style={{ margin: "0 0 1rem 0", fontSize: "0.95rem", fontWeight: 600, color: "#f8fafc" }}>
+              Zero-Trust Browser Permission Policies
+            </h4>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "0.75rem" }}>
+              {(browserData?.consents || []).map((c: any) => (
+                <div
+                  key={c.permission_key}
+                  style={{
+                    background: "#1e293b",
+                    padding: "0.75rem 1rem",
+                    borderRadius: "6px",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center"
+                  }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: "0.85rem", color: "#f8fafc" }}>{c.display_name}</div>
+                    <div style={{ fontSize: "0.75rem", color: "#94a3b8" }}>{c.description}</div>
+                  </div>
+                  <button
+                    onClick={() => {
+                      updateBrowserConsent(c.permission_key, !c.granted).then(() => {
+                        loadBrowserData();
+                      });
+                    }}
+                    style={{
+                      padding: "0.25rem 0.6rem",
+                      borderRadius: "4px",
+                      border: "none",
+                      fontSize: "0.75rem",
+                      fontWeight: 700,
+                      cursor: "pointer",
+                      background: c.granted ? "rgba(16, 185, 129, 0.2)" : "rgba(239, 68, 68, 0.2)",
+                      color: c.granted ? "#10b981" : "#ef4444"
+                    }}
+                  >
+                    {c.granted ? "ENABLED" : "REVOKED"}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Setup Instructions Card */}
+          <div style={{ background: "#0f172a", padding: "1.25rem", borderRadius: "8px", border: "1px solid #1e293b" }}>
+            <h4 style={{ margin: "0 0 0.5rem 0", fontSize: "0.95rem", fontWeight: 600, color: "#f8fafc" }}>
+              How to Load Extension in Google Chrome
+            </h4>
+            <ol style={{ margin: 0, paddingLeft: "1.25rem", color: "#94a3b8", fontSize: "0.85rem", lineHeight: 1.6 }}>
+              <li>Open Google Chrome and navigate to <code>chrome://extensions/</code></li>
+              <li>Toggle <strong>Developer mode</strong> ON in the upper-right corner.</li>
+              <li>Click <strong>Load unpacked</strong> and select the directory:
+                <code style={{ display: "block", background: "#1e293b", padding: "0.4rem 0.6rem", borderRadius: "4px", margin: "0.4rem 0", color: "#38bdf8" }}>
+                  E:\AgentShield_Starter_Project\browser-extension
+                </code>
+              </li>
+              <li>The AgentShield Chrome icon will appear in your browser toolbar with status <strong>ON</strong>.</li>
+            </ol>
+          </div>
+        </div>
+      )}
+
       {/* MODAL: Enroll Device */}
       {showEnrollModal && (
         <div className="modal-overlay" style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.8)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000 }}>
@@ -1070,6 +2768,191 @@ export const EndpointSecurityPage: React.FC = () => {
         </div>
       )}
 
+      {/* TAB 7: Chrome Browser Agent Integration */}
+      {activeTab === "browser" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: "1.5rem" }}>
+          {/* Header Banner */}
+          <div style={{
+            background: "#0f172a",
+            padding: "1.25rem 1.5rem",
+            borderRadius: "8px",
+            border: "1px solid #1e293b",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center"
+          }}>
+            <div>
+              <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", marginBottom: "0.25rem" }}>
+                <Globe size={22} color="#38bdf8" />
+                <h3 style={{ margin: 0, fontSize: "1.1rem", fontWeight: 700, color: "#f8fafc" }}>
+                  Google Chrome Browser Agent — Manifest V3
+                </h3>
+                <span style={{
+                  padding: "0.2rem 0.6rem",
+                  borderRadius: "9999px",
+                  fontSize: "0.75rem",
+                  fontWeight: 700,
+                  background: browserData?.is_connected ? "rgba(16, 185, 129, 0.15)" : "rgba(239, 68, 68, 0.15)",
+                  color: browserData?.is_connected ? "#10b981" : "#ef4444",
+                  border: `1px solid ${browserData?.is_connected ? "rgba(16, 185, 129, 0.3)" : "rgba(239, 68, 68, 0.3)"}`
+                }}>
+                  {browserData?.is_connected ? "CONNECTED (ONLINE)" : "DISCONNECTED"}
+                </span>
+              </div>
+              <p style={{ margin: 0, fontSize: "0.85rem", color: "#94a3b8" }}>
+                Zero-Trust browser companion for AMOJA AI. Connects locally to <code>127.0.0.1:8000</code>.
+              </p>
+            </div>
+
+            <div style={{ display: "flex", gap: "0.75rem" }}>
+              <button
+                onClick={() => {
+                  const isPaused = browserData?.session?.is_paused;
+                  toggleBrowserPause(!isPaused).then(() => {
+                    setBrowserNotice(isPaused ? "Browser agent protection resumed" : "Browser agent protection paused");
+                    loadBrowserData();
+                  });
+                }}
+                className="btn btn-secondary"
+                style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}
+              >
+                {browserData?.session?.is_paused ? <Play size={16} /> : <Pause size={16} />}
+                {browserData?.session?.is_paused ? "Resume Protection" : "Pause Agent"}
+              </button>
+              <button
+                onClick={loadBrowserData}
+                className="btn btn-secondary"
+                style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}
+              >
+                <RefreshCw size={16} /> Refresh
+              </button>
+            </div>
+          </div>
+
+          {browserNotice && (
+            <div style={{ padding: "0.75rem 1rem", background: "rgba(6, 182, 212, 0.15)", border: "1px solid #06b6d4", borderRadius: "6px", color: "#38bdf8", fontSize: "0.85rem" }}>
+              {browserNotice}
+            </div>
+          )}
+
+          {/* Active Tab Card */}
+          <div style={{ background: "#0f172a", padding: "1.25rem", borderRadius: "8px", border: "1px solid #1e293b" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.75rem" }}>
+              <span style={{ fontSize: "0.8rem", fontWeight: 700, color: "#64748b", letterSpacing: "0.5px" }}>
+                CURRENT ACTIVE BROWSER TAB
+              </span>
+              {browserTab?.domain && (
+                <span style={{ fontSize: "0.75rem", background: "rgba(6, 182, 212, 0.15)", color: "#38bdf8", padding: "0.15rem 0.5rem", borderRadius: "4px", fontFamily: "monospace" }}>
+                  {browserTab.domain}
+                </span>
+              )}
+            </div>
+
+            {browserTab ? (
+              <div>
+                <h4 style={{ margin: "0 0 0.4rem 0", fontSize: "1rem", color: "#f8fafc" }}>
+                  {browserTab.title}
+                </h4>
+                <div style={{ fontFamily: "monospace", fontSize: "0.8rem", color: "#94a3b8", wordBreak: "break-all", marginBottom: "1rem" }}>
+                  {browserTab.url}
+                </div>
+                <div style={{ display: "flex", gap: "0.5rem" }}>
+                  <button
+                    onClick={() => {
+                      requestBrowserAction("read_page").then(() => {
+                        setBrowserNotice("Webpage reading action dispatched to Chrome Extension.");
+                      }).catch((err) => setBrowserNotice(`Error: ${err.message}`));
+                    }}
+                    className="btn btn-primary"
+                    style={{ fontSize: "0.8rem", padding: "0.4rem 0.8rem" }}
+                  >
+                    Read Page with AMOJA
+                  </button>
+                  <button
+                    onClick={() => {
+                      requestBrowserAction("screenshot").then((res) => {
+                        setBrowserNotice(`Screenshot requested (Approval #${res.approval_id} required).`);
+                      }).catch((err) => setBrowserNotice(`Error: ${err.message}`));
+                    }}
+                    className="btn btn-secondary"
+                    style={{ fontSize: "0.8rem", padding: "0.4rem 0.8rem" }}
+                  >
+                    Capture Screenshot (Requires Approval)
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div style={{ color: "#64748b", fontSize: "0.85rem", fontStyle: "italic" }}>
+                No active tab reported yet. Open Google Chrome with the AgentShield extension loaded.
+              </div>
+            )}
+          </div>
+
+          {/* Zero-Trust Permission Controls */}
+          <div style={{ background: "#0f172a", padding: "1.25rem", borderRadius: "8px", border: "1px solid #1e293b" }}>
+            <h4 style={{ margin: "0 0 1rem 0", fontSize: "0.95rem", fontWeight: 600, color: "#f8fafc" }}>
+              Zero-Trust Browser Permission Policies
+            </h4>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "0.75rem" }}>
+              {(browserData?.consents || []).map((c: any) => (
+                <div
+                  key={c.permission_key}
+                  style={{
+                    background: "#1e293b",
+                    padding: "0.75rem 1rem",
+                    borderRadius: "6px",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center"
+                  }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: "0.85rem", color: "#f8fafc" }}>{c.display_name}</div>
+                    <div style={{ fontSize: "0.75rem", color: "#94a3b8" }}>{c.description}</div>
+                  </div>
+                  <button
+                    onClick={() => {
+                      updateBrowserConsent(c.permission_key, !c.granted).then(() => {
+                        loadBrowserData();
+                      });
+                    }}
+                    style={{
+                      padding: "0.25rem 0.6rem",
+                      borderRadius: "4px",
+                      border: "none",
+                      fontSize: "0.75rem",
+                      fontWeight: 700,
+                      cursor: "pointer",
+                      background: c.granted ? "rgba(16, 185, 129, 0.2)" : "rgba(239, 68, 68, 0.2)",
+                      color: c.granted ? "#10b981" : "#ef4444"
+                    }}
+                  >
+                    {c.granted ? "ENABLED" : "REVOKED"}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Setup Instructions Card */}
+          <div style={{ background: "#0f172a", padding: "1.25rem", borderRadius: "8px", border: "1px solid #1e293b" }}>
+            <h4 style={{ margin: "0 0 0.5rem 0", fontSize: "0.95rem", fontWeight: 600, color: "#f8fafc" }}>
+              How to Load Extension in Google Chrome
+            </h4>
+            <ol style={{ margin: 0, paddingLeft: "1.25rem", color: "#94a3b8", fontSize: "0.85rem", lineHeight: 1.6 }}>
+              <li>Open Google Chrome and navigate to <code>chrome://extensions/</code></li>
+              <li>Toggle <strong>Developer mode</strong> ON in the upper-right corner.</li>
+              <li>Click <strong>Load unpacked</strong> and select the directory:
+                <code style={{ display: "block", background: "#1e293b", padding: "0.4rem 0.6rem", borderRadius: "4px", margin: "0.4rem 0", color: "#38bdf8" }}>
+                  E:\AgentShield_Starter_Project\browser-extension
+                </code>
+              </li>
+              <li>The AgentShield Chrome icon will appear in your browser toolbar with status <strong>ON</strong>.</li>
+            </ol>
+          </div>
+        </div>
+      )}
+
       {/* MODAL: Generated Enrollment Token Display */}
       {showTokenModal && newTokenResult && (
         <div className="modal-overlay" style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.8)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000 }}>
@@ -1089,6 +2972,191 @@ export const EndpointSecurityPage: React.FC = () => {
             <div style={{ marginTop: "1.5rem", textAlign: "right" }}>
               <button className="btn btn-primary" onClick={() => setShowTokenModal(false)}>Done</button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 7: Chrome Browser Agent Integration */}
+      {activeTab === "browser" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: "1.5rem" }}>
+          {/* Header Banner */}
+          <div style={{
+            background: "#0f172a",
+            padding: "1.25rem 1.5rem",
+            borderRadius: "8px",
+            border: "1px solid #1e293b",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center"
+          }}>
+            <div>
+              <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", marginBottom: "0.25rem" }}>
+                <Globe size={22} color="#38bdf8" />
+                <h3 style={{ margin: 0, fontSize: "1.1rem", fontWeight: 700, color: "#f8fafc" }}>
+                  Google Chrome Browser Agent — Manifest V3
+                </h3>
+                <span style={{
+                  padding: "0.2rem 0.6rem",
+                  borderRadius: "9999px",
+                  fontSize: "0.75rem",
+                  fontWeight: 700,
+                  background: browserData?.is_connected ? "rgba(16, 185, 129, 0.15)" : "rgba(239, 68, 68, 0.15)",
+                  color: browserData?.is_connected ? "#10b981" : "#ef4444",
+                  border: `1px solid ${browserData?.is_connected ? "rgba(16, 185, 129, 0.3)" : "rgba(239, 68, 68, 0.3)"}`
+                }}>
+                  {browserData?.is_connected ? "CONNECTED (ONLINE)" : "DISCONNECTED"}
+                </span>
+              </div>
+              <p style={{ margin: 0, fontSize: "0.85rem", color: "#94a3b8" }}>
+                Zero-Trust browser companion for AMOJA AI. Connects locally to <code>127.0.0.1:8000</code>.
+              </p>
+            </div>
+
+            <div style={{ display: "flex", gap: "0.75rem" }}>
+              <button
+                onClick={() => {
+                  const isPaused = browserData?.session?.is_paused;
+                  toggleBrowserPause(!isPaused).then(() => {
+                    setBrowserNotice(isPaused ? "Browser agent protection resumed" : "Browser agent protection paused");
+                    loadBrowserData();
+                  });
+                }}
+                className="btn btn-secondary"
+                style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}
+              >
+                {browserData?.session?.is_paused ? <Play size={16} /> : <Pause size={16} />}
+                {browserData?.session?.is_paused ? "Resume Protection" : "Pause Agent"}
+              </button>
+              <button
+                onClick={loadBrowserData}
+                className="btn btn-secondary"
+                style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}
+              >
+                <RefreshCw size={16} /> Refresh
+              </button>
+            </div>
+          </div>
+
+          {browserNotice && (
+            <div style={{ padding: "0.75rem 1rem", background: "rgba(6, 182, 212, 0.15)", border: "1px solid #06b6d4", borderRadius: "6px", color: "#38bdf8", fontSize: "0.85rem" }}>
+              {browserNotice}
+            </div>
+          )}
+
+          {/* Active Tab Card */}
+          <div style={{ background: "#0f172a", padding: "1.25rem", borderRadius: "8px", border: "1px solid #1e293b" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.75rem" }}>
+              <span style={{ fontSize: "0.8rem", fontWeight: 700, color: "#64748b", letterSpacing: "0.5px" }}>
+                CURRENT ACTIVE BROWSER TAB
+              </span>
+              {browserTab?.domain && (
+                <span style={{ fontSize: "0.75rem", background: "rgba(6, 182, 212, 0.15)", color: "#38bdf8", padding: "0.15rem 0.5rem", borderRadius: "4px", fontFamily: "monospace" }}>
+                  {browserTab.domain}
+                </span>
+              )}
+            </div>
+
+            {browserTab ? (
+              <div>
+                <h4 style={{ margin: "0 0 0.4rem 0", fontSize: "1rem", color: "#f8fafc" }}>
+                  {browserTab.title}
+                </h4>
+                <div style={{ fontFamily: "monospace", fontSize: "0.8rem", color: "#94a3b8", wordBreak: "break-all", marginBottom: "1rem" }}>
+                  {browserTab.url}
+                </div>
+                <div style={{ display: "flex", gap: "0.5rem" }}>
+                  <button
+                    onClick={() => {
+                      requestBrowserAction("read_page").then(() => {
+                        setBrowserNotice("Webpage reading action dispatched to Chrome Extension.");
+                      }).catch((err) => setBrowserNotice(`Error: ${err.message}`));
+                    }}
+                    className="btn btn-primary"
+                    style={{ fontSize: "0.8rem", padding: "0.4rem 0.8rem" }}
+                  >
+                    Read Page with AMOJA
+                  </button>
+                  <button
+                    onClick={() => {
+                      requestBrowserAction("screenshot").then((res) => {
+                        setBrowserNotice(`Screenshot requested (Approval #${res.approval_id} required).`);
+                      }).catch((err) => setBrowserNotice(`Error: ${err.message}`));
+                    }}
+                    className="btn btn-secondary"
+                    style={{ fontSize: "0.8rem", padding: "0.4rem 0.8rem" }}
+                  >
+                    Capture Screenshot (Requires Approval)
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div style={{ color: "#64748b", fontSize: "0.85rem", fontStyle: "italic" }}>
+                No active tab reported yet. Open Google Chrome with the AgentShield extension loaded.
+              </div>
+            )}
+          </div>
+
+          {/* Zero-Trust Permission Controls */}
+          <div style={{ background: "#0f172a", padding: "1.25rem", borderRadius: "8px", border: "1px solid #1e293b" }}>
+            <h4 style={{ margin: "0 0 1rem 0", fontSize: "0.95rem", fontWeight: 600, color: "#f8fafc" }}>
+              Zero-Trust Browser Permission Policies
+            </h4>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "0.75rem" }}>
+              {(browserData?.consents || []).map((c: any) => (
+                <div
+                  key={c.permission_key}
+                  style={{
+                    background: "#1e293b",
+                    padding: "0.75rem 1rem",
+                    borderRadius: "6px",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center"
+                  }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: "0.85rem", color: "#f8fafc" }}>{c.display_name}</div>
+                    <div style={{ fontSize: "0.75rem", color: "#94a3b8" }}>{c.description}</div>
+                  </div>
+                  <button
+                    onClick={() => {
+                      updateBrowserConsent(c.permission_key, !c.granted).then(() => {
+                        loadBrowserData();
+                      });
+                    }}
+                    style={{
+                      padding: "0.25rem 0.6rem",
+                      borderRadius: "4px",
+                      border: "none",
+                      fontSize: "0.75rem",
+                      fontWeight: 700,
+                      cursor: "pointer",
+                      background: c.granted ? "rgba(16, 185, 129, 0.2)" : "rgba(239, 68, 68, 0.2)",
+                      color: c.granted ? "#10b981" : "#ef4444"
+                    }}
+                  >
+                    {c.granted ? "ENABLED" : "REVOKED"}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Setup Instructions Card */}
+          <div style={{ background: "#0f172a", padding: "1.25rem", borderRadius: "8px", border: "1px solid #1e293b" }}>
+            <h4 style={{ margin: "0 0 0.5rem 0", fontSize: "0.95rem", fontWeight: 600, color: "#f8fafc" }}>
+              How to Load Extension in Google Chrome
+            </h4>
+            <ol style={{ margin: 0, paddingLeft: "1.25rem", color: "#94a3b8", fontSize: "0.85rem", lineHeight: 1.6 }}>
+              <li>Open Google Chrome and navigate to <code>chrome://extensions/</code></li>
+              <li>Toggle <strong>Developer mode</strong> ON in the upper-right corner.</li>
+              <li>Click <strong>Load unpacked</strong> and select the directory:
+                <code style={{ display: "block", background: "#1e293b", padding: "0.4rem 0.6rem", borderRadius: "4px", margin: "0.4rem 0", color: "#38bdf8" }}>
+                  E:\AgentShield_Starter_Project\browser-extension
+                </code>
+              </li>
+              <li>The AgentShield Chrome icon will appear in your browser toolbar with status <strong>ON</strong>.</li>
+            </ol>
           </div>
         </div>
       )}
@@ -1167,6 +3235,191 @@ export const EndpointSecurityPage: React.FC = () => {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 7: Chrome Browser Agent Integration */}
+      {activeTab === "browser" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: "1.5rem" }}>
+          {/* Header Banner */}
+          <div style={{
+            background: "#0f172a",
+            padding: "1.25rem 1.5rem",
+            borderRadius: "8px",
+            border: "1px solid #1e293b",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center"
+          }}>
+            <div>
+              <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", marginBottom: "0.25rem" }}>
+                <Globe size={22} color="#38bdf8" />
+                <h3 style={{ margin: 0, fontSize: "1.1rem", fontWeight: 700, color: "#f8fafc" }}>
+                  Google Chrome Browser Agent — Manifest V3
+                </h3>
+                <span style={{
+                  padding: "0.2rem 0.6rem",
+                  borderRadius: "9999px",
+                  fontSize: "0.75rem",
+                  fontWeight: 700,
+                  background: browserData?.is_connected ? "rgba(16, 185, 129, 0.15)" : "rgba(239, 68, 68, 0.15)",
+                  color: browserData?.is_connected ? "#10b981" : "#ef4444",
+                  border: `1px solid ${browserData?.is_connected ? "rgba(16, 185, 129, 0.3)" : "rgba(239, 68, 68, 0.3)"}`
+                }}>
+                  {browserData?.is_connected ? "CONNECTED (ONLINE)" : "DISCONNECTED"}
+                </span>
+              </div>
+              <p style={{ margin: 0, fontSize: "0.85rem", color: "#94a3b8" }}>
+                Zero-Trust browser companion for AMOJA AI. Connects locally to <code>127.0.0.1:8000</code>.
+              </p>
+            </div>
+
+            <div style={{ display: "flex", gap: "0.75rem" }}>
+              <button
+                onClick={() => {
+                  const isPaused = browserData?.session?.is_paused;
+                  toggleBrowserPause(!isPaused).then(() => {
+                    setBrowserNotice(isPaused ? "Browser agent protection resumed" : "Browser agent protection paused");
+                    loadBrowserData();
+                  });
+                }}
+                className="btn btn-secondary"
+                style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}
+              >
+                {browserData?.session?.is_paused ? <Play size={16} /> : <Pause size={16} />}
+                {browserData?.session?.is_paused ? "Resume Protection" : "Pause Agent"}
+              </button>
+              <button
+                onClick={loadBrowserData}
+                className="btn btn-secondary"
+                style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}
+              >
+                <RefreshCw size={16} /> Refresh
+              </button>
+            </div>
+          </div>
+
+          {browserNotice && (
+            <div style={{ padding: "0.75rem 1rem", background: "rgba(6, 182, 212, 0.15)", border: "1px solid #06b6d4", borderRadius: "6px", color: "#38bdf8", fontSize: "0.85rem" }}>
+              {browserNotice}
+            </div>
+          )}
+
+          {/* Active Tab Card */}
+          <div style={{ background: "#0f172a", padding: "1.25rem", borderRadius: "8px", border: "1px solid #1e293b" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.75rem" }}>
+              <span style={{ fontSize: "0.8rem", fontWeight: 700, color: "#64748b", letterSpacing: "0.5px" }}>
+                CURRENT ACTIVE BROWSER TAB
+              </span>
+              {browserTab?.domain && (
+                <span style={{ fontSize: "0.75rem", background: "rgba(6, 182, 212, 0.15)", color: "#38bdf8", padding: "0.15rem 0.5rem", borderRadius: "4px", fontFamily: "monospace" }}>
+                  {browserTab.domain}
+                </span>
+              )}
+            </div>
+
+            {browserTab ? (
+              <div>
+                <h4 style={{ margin: "0 0 0.4rem 0", fontSize: "1rem", color: "#f8fafc" }}>
+                  {browserTab.title}
+                </h4>
+                <div style={{ fontFamily: "monospace", fontSize: "0.8rem", color: "#94a3b8", wordBreak: "break-all", marginBottom: "1rem" }}>
+                  {browserTab.url}
+                </div>
+                <div style={{ display: "flex", gap: "0.5rem" }}>
+                  <button
+                    onClick={() => {
+                      requestBrowserAction("read_page").then(() => {
+                        setBrowserNotice("Webpage reading action dispatched to Chrome Extension.");
+                      }).catch((err) => setBrowserNotice(`Error: ${err.message}`));
+                    }}
+                    className="btn btn-primary"
+                    style={{ fontSize: "0.8rem", padding: "0.4rem 0.8rem" }}
+                  >
+                    Read Page with AMOJA
+                  </button>
+                  <button
+                    onClick={() => {
+                      requestBrowserAction("screenshot").then((res) => {
+                        setBrowserNotice(`Screenshot requested (Approval #${res.approval_id} required).`);
+                      }).catch((err) => setBrowserNotice(`Error: ${err.message}`));
+                    }}
+                    className="btn btn-secondary"
+                    style={{ fontSize: "0.8rem", padding: "0.4rem 0.8rem" }}
+                  >
+                    Capture Screenshot (Requires Approval)
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div style={{ color: "#64748b", fontSize: "0.85rem", fontStyle: "italic" }}>
+                No active tab reported yet. Open Google Chrome with the AgentShield extension loaded.
+              </div>
+            )}
+          </div>
+
+          {/* Zero-Trust Permission Controls */}
+          <div style={{ background: "#0f172a", padding: "1.25rem", borderRadius: "8px", border: "1px solid #1e293b" }}>
+            <h4 style={{ margin: "0 0 1rem 0", fontSize: "0.95rem", fontWeight: 600, color: "#f8fafc" }}>
+              Zero-Trust Browser Permission Policies
+            </h4>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "0.75rem" }}>
+              {(browserData?.consents || []).map((c: any) => (
+                <div
+                  key={c.permission_key}
+                  style={{
+                    background: "#1e293b",
+                    padding: "0.75rem 1rem",
+                    borderRadius: "6px",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center"
+                  }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: "0.85rem", color: "#f8fafc" }}>{c.display_name}</div>
+                    <div style={{ fontSize: "0.75rem", color: "#94a3b8" }}>{c.description}</div>
+                  </div>
+                  <button
+                    onClick={() => {
+                      updateBrowserConsent(c.permission_key, !c.granted).then(() => {
+                        loadBrowserData();
+                      });
+                    }}
+                    style={{
+                      padding: "0.25rem 0.6rem",
+                      borderRadius: "4px",
+                      border: "none",
+                      fontSize: "0.75rem",
+                      fontWeight: 700,
+                      cursor: "pointer",
+                      background: c.granted ? "rgba(16, 185, 129, 0.2)" : "rgba(239, 68, 68, 0.2)",
+                      color: c.granted ? "#10b981" : "#ef4444"
+                    }}
+                  >
+                    {c.granted ? "ENABLED" : "REVOKED"}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Setup Instructions Card */}
+          <div style={{ background: "#0f172a", padding: "1.25rem", borderRadius: "8px", border: "1px solid #1e293b" }}>
+            <h4 style={{ margin: "0 0 0.5rem 0", fontSize: "0.95rem", fontWeight: 600, color: "#f8fafc" }}>
+              How to Load Extension in Google Chrome
+            </h4>
+            <ol style={{ margin: 0, paddingLeft: "1.25rem", color: "#94a3b8", fontSize: "0.85rem", lineHeight: 1.6 }}>
+              <li>Open Google Chrome and navigate to <code>chrome://extensions/</code></li>
+              <li>Toggle <strong>Developer mode</strong> ON in the upper-right corner.</li>
+              <li>Click <strong>Load unpacked</strong> and select the directory:
+                <code style={{ display: "block", background: "#1e293b", padding: "0.4rem 0.6rem", borderRadius: "4px", margin: "0.4rem 0", color: "#38bdf8" }}>
+                  E:\AgentShield_Starter_Project\browser-extension
+                </code>
+              </li>
+              <li>The AgentShield Chrome icon will appear in your browser toolbar with status <strong>ON</strong>.</li>
+            </ol>
           </div>
         </div>
       )}

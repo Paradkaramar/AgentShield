@@ -5,7 +5,7 @@
 import { transcribeAudio } from "../../api";
 import { JarvisLanguage } from "../../types";
 
-export type VoiceState = "IDLE" | "LISTENING" | "PROCESSING" | "SPEAKING" | "ERROR";
+export type VoiceState = "IDLE" | "LISTENING" | "PROCESSING" | "SPEAKING" | "INTERRUPTED" | "ERROR";
 
 export interface SpeechRecognitionEvent extends Event {
   results: SpeechRecognitionResultList;
@@ -272,6 +272,7 @@ export class JarvisVoiceEngine {
   }
 
   public interruptPlayback() {
+    this.playbackGeneration += 1;
     if (this.continuousTimer) {
       clearTimeout(this.continuousTimer);
       this.continuousTimer = null;
@@ -290,7 +291,7 @@ export class JarvisVoiceEngine {
       } catch {}
     }
     this.isAudioPaused = false;
-    this.notifyState("IDLE");
+    this.notifyState("INTERRUPTED");
   }
 
   private notifyState(state: VoiceState) {
@@ -634,10 +635,29 @@ export class JarvisVoiceEngine {
   private audioElement: HTMLAudioElement | null = null;
   private lastAudioUrl: string | null = null;
   private isAudioPaused: boolean = false;
+  private playbackGeneration: number = 0;
 
-  public playLocalAudioBase64(base64Wav: string): Promise<void> {
+  public getPlaybackGeneration(): number {
+    return this.playbackGeneration;
+  }
+
+  public playLocalAudioBase64(base64Wav: string, expectedGeneration?: number): Promise<void> {
     return new Promise((resolve) => {
-      this.stopSpeaking();
+      if (expectedGeneration !== undefined && expectedGeneration !== this.playbackGeneration) {
+        resolve();
+        return;
+      }
+      const myGen = ++this.playbackGeneration;
+      if (this.audioElement) {
+        try {
+          this.audioElement.pause();
+          this.audioElement.src = "";
+        } catch {}
+        this.audioElement = null;
+      }
+      if (this.isSpeechSynthesisSupported()) {
+        try { window.speechSynthesis.cancel(); } catch {}
+      }
       this.stopListening(); // Mute mic while playing
 
       const cleanB64 = base64Wav.includes(",") ? base64Wav.split(",")[1] : base64Wav;
@@ -650,8 +670,10 @@ export class JarvisVoiceEngine {
 
       // Watchdog timer (max 20 seconds) to prevent permanent stuck SPEAKING state
       const watchdog = setTimeout(() => {
-        this.notifyState("IDLE");
-        this.audioElement = null;
+        if (myGen === this.playbackGeneration) {
+          this.notifyState("IDLE");
+          this.audioElement = null;
+        }
         resolve();
       }, 20000);
 

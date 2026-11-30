@@ -266,6 +266,56 @@ def test_layer2_security_headers_injection(admin_headers):
     assert resp.headers.get("X-Content-Type-Options") == "nosniff"
     assert resp.headers.get("X-WAF-Protected-By") == "AgentShield-AppFirewall"
     assert "Content-Security-Policy" in resp.headers
+    assert resp.headers.get("Content-Security-Policy") == "default-src 'self'; script-src 'self'; object-src 'none';"
+
+
+def test_documentation_routes_scoped_csp():
+    """Verify that Swagger UI and ReDoc receive a scoped CSP permitting allowlisted documentation CDNs."""
+    # 1. /docs Swagger UI
+    docs_resp = client.get("/docs")
+    assert docs_resp.status_code == 200
+    docs_csp = docs_resp.headers.get("Content-Security-Policy", "")
+    assert "https://cdn.jsdelivr.net" in docs_csp
+    assert "https://fastapi.tiangolo.com" in docs_csp
+    assert "'unsafe-inline'" in docs_csp
+    assert "swagger-ui-bundle.js" in docs_resp.text
+
+    # 2. /redoc ReDoc
+    redoc_resp = client.get("/redoc")
+    assert redoc_resp.status_code == 200
+    redoc_csp = redoc_resp.headers.get("Content-Security-Policy", "")
+    assert "https://cdn.jsdelivr.net" in redoc_csp
+    assert "https://fonts.googleapis.com" in redoc_csp
+    assert "https://fonts.gstatic.com" in redoc_csp
+    assert "redoc.standalone.js" in redoc_resp.text
+
+    # 3. /openapi.json remains accessible and returns valid OpenAPI schema with strict CSP
+    openapi_resp = client.get("/openapi.json")
+    assert openapi_resp.status_code == 200
+    openapi_data = openapi_resp.json()
+    assert "openapi" in openapi_data
+    assert "paths" in openapi_data
+    assert openapi_resp.headers.get("Content-Security-Policy") == "default-src 'self'; script-src 'self'; object-src 'none';"
+
+    # 4. Regular API and health routes strictly retain default baseline CSP without external CDNs
+    api_resp = client.get("/health")
+    assert api_resp.status_code == 200
+    assert api_resp.headers.get("Content-Security-Policy") == "default-src 'self'; script-src 'self'; object-src 'none';"
+    assert "cdn.jsdelivr.net" not in api_resp.headers.get("Content-Security-Policy", "")
+    assert "unsafe-inline" not in api_resp.headers.get("Content-Security-Policy", "")
+
+
+def test_documentation_production_disable_behavior():
+    """Verify that when docs are disabled, /docs and /redoc return 404."""
+    from fastapi import FastAPI
+    from app.firewall.app_firewall import AppFirewallMiddleware
+    prod_app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    prod_app.add_middleware(AppFirewallMiddleware)
+    prod_client = TestClient(prod_app)
+
+    assert prod_client.get("/docs").status_code == 404
+    assert prod_client.get("/redoc").status_code == 404
+    assert prod_client.get("/openapi.json").status_code == 404
 
 
 # ==============================================================================

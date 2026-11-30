@@ -2,11 +2,21 @@ import React, { useState, useEffect } from "react";
 import { Sidebar } from "./components/Sidebar";
 import { Topbar } from "./components/Topbar";
 import { OverviewPage } from "./pages/OverviewPage";
+import { DefenseCenterPage } from "./pages/DefenseCenterPage";
+import { BehavioralDefensePage } from "./pages/BehavioralDefensePage";
+import { LiveThreatMapPage } from "./pages/LiveThreatMapPage";
+import { MultiDeviceManagementPage } from "./pages/MultiDeviceManagementPage";
 import { RealTimeMonitorPage } from "./pages/RealTimeMonitorPage";
 import { FirewallPage } from "./pages/FirewallPage";
 import { NetworkMonitoringPage } from "./pages/NetworkMonitoringPage";
 import { CyberGlobePage } from "./pages/CyberGlobePage";
 import { EndpointSecurityPage } from "./pages/EndpointSecurityPage";
+import { AgentOrchestratorPage } from "./pages/AgentOrchestratorPage";
+import { FileExplorerPage } from "./pages/FileExplorerPage";
+import { GmailAgentPage } from "./pages/GmailAgentPage";
+import { ProductivityPage } from "./pages/ProductivityPage";
+import { KnowledgeBasePage } from "./pages/KnowledgeBasePage";
+import { AutomationHubPage } from "./pages/AutomationHubPage";
 import { AgentsPage } from "./pages/AgentsPage";
 import { AgentLabPage } from "./pages/AgentLabPage";
 import { ApprovalsPage } from "./pages/ApprovalsPage";
@@ -18,6 +28,7 @@ import { ShadowAiPage } from "./pages/ShadowAiPage";
 import { AttackGraphPage } from "./pages/AttackGraphPage";
 import { DelegationGraphPage } from "./pages/DelegationGraphPage";
 import { RedTeamPage } from "./pages/RedTeamPage";
+import { RedTeamAssessmentCenterPage } from "./pages/RedTeamAssessmentCenterPage";
 import { PredictiveRiskPage } from "./pages/PredictiveRiskPage";
 import { DigitalTwinPage } from "./pages/DigitalTwinPage";
 import { ToolProxyPage } from "./pages/ToolProxyPage";
@@ -28,8 +39,10 @@ import { ReverseEngineeringPage } from "./pages/ReverseEngineeringPage";
 import { ForensicReportPage } from "./pages/ForensicReportPage";
 import { AuditTrailPage } from "./pages/AuditTrailPage";
 import { SettingsPage } from "./pages/SettingsPage";
+import { ReleaseNotesPage } from "./pages/ReleaseNotesPage";
 import { LoginPage } from "./pages/LoginPage";
 import { JarvisPage } from "./pages/JarvisPage";
+import { AmojaIntelligenceCenterPage } from "./pages/AmojaIntelligenceCenterPage";
 import { JarvisModalDrawer } from "./components/jarvis/JarvisModalDrawer";
 import { Cpu } from "lucide-react";
 import { Agent, EventItem, Approval, SOC_Overview, User } from "./types";
@@ -157,6 +170,26 @@ export default function App() {
 
           {currentPage === "Device Security" && <EndpointSecurityPage />}
 
+          {currentPage === "Defense Center" && <DefenseCenterPage />}
+
+          {currentPage === "Behavioral IR" && <BehavioralDefensePage />}
+
+          {currentPage === "Live Threat Map" && <LiveThreatMapPage />}
+
+          {currentPage === "Multi-Device Hub" && <MultiDeviceManagementPage />}
+
+          {currentPage === "Agent Orchestrator" && <AgentOrchestratorPage />}
+
+          {currentPage === "File Explorer" && <FileExplorerPage />}
+
+          {currentPage === "Gmail Security" && <GmailAgentPage />}
+
+          {currentPage === "Productivity Hub" && <ProductivityPage />}
+
+          {currentPage === "Knowledge Base" && <KnowledgeBasePage />}
+
+          {currentPage === "Autonomous Agents" && <AutomationHubPage />}
+
           {currentPage === "Real-Time Monitor" && <RealTimeMonitorPage />}
 
           {currentPage === "Three-Layer Firewall" && <FirewallPage />}
@@ -204,6 +237,8 @@ export default function App() {
             <RedTeamPage agents={agents} onRefreshAll={refreshAll} />
           )}
 
+          {currentPage === "Red Team Center" && <RedTeamAssessmentCenterPage />}
+
           {currentPage === "Predictive Risk" && (
             <PredictiveRiskPage agents={agents} />
           )}
@@ -239,6 +274,10 @@ export default function App() {
           {currentPage === "Cryptographic Audit" && <AuditTrailPage />}
 
           {currentPage === "Settings & RBAC" && <SettingsPage />}
+
+          {currentPage === "Release Notes" && <ReleaseNotesPage />}
+
+          {currentPage === "Intelligence Center" && <AmojaIntelligenceCenterPage />}
 
           {currentPage === "Login" && (
             <LoginPage
